@@ -8,7 +8,9 @@
 
 Welcome to the **MazAPI Security Platform**. MazAPI is a comprehensive, zero-egress, multi-tier API and AI security ecosystem designed for modern development teams. It unifies pre-production static code discovery (AST App Surface), AI Agent & MCP supply-chain audits, active OWASP DAST vulnerability testing, calibrated machine learning threat detection, and an in-browser Side Panel interactive workbench.
 
-Every component features a cohesive design system with **Emerald Cyber Green** and **Vivid Indigo** themes, built for high developer productivity and seamless CI/CD integration.
+Every component shares one design system — **Shoreline**, a coastal palette of ocean slate, rust stone and cream plaster — with light (*Cream*) and dark (*Deep Water*) themes, built for high developer productivity and seamless CI/CD integration.
+
+![MazAPI console — overview](visuals/16_console_overview_light.png)
 
 ---
 
@@ -115,10 +117,44 @@ docker compose up -d --build
 ```
 
 Access the local services:
-*   **Live Monitoring Dashboard**: `http://localhost:9000/dashboard`
+*   **MazAPI Console**: `http://localhost:9000/dashboard` (scanner at `/scan-ui`)
 *   **Vulnerable Shop App (Port 8000)**: `http://localhost:8000/ui`
 *   **Hardened API Target (Port 8001)**: `http://localhost:8001`
 *   **VulnBank Lab Target (Port 8002)**: `http://localhost:8002/lab/ui`
+
+### 1a. The MazAPI Console (`http://localhost:9000`)
+
+One web console ties the platform together. Every page shares the same sidebar, live service-health indicators and theme switch (Light · Dark · match system).
+
+| Page | URL | What it's for |
+|---|---|---|
+| **Overview** | `/dashboard#overview` | KPIs with sparklines, request/anomaly timeline, recent detections |
+| **Live traffic** | `/dashboard#traffic` | Filter, sort and export proxied requests; click any row for a detail drawer |
+| **Anomalies** | `/dashboard#anomalies` | Every ML detection mapped to OWASP / CWE with a concrete fix |
+| **Endpoints** | `/dashboard#endpoints` | Volume, error rate, anomalies and auth coverage per route |
+| **Scanner** | `/scan-ui` | 4-step wizard (target → auth → endpoints → tests) with presets, HAR import, live Playwright capture, triage and SARIF / HTML / webhook exports |
+| **Reports** | `/dashboard#reports` | Quick scans, vulnerable-vs-hardened comparison, saved report library with bulk delete |
+| **Topology & BOM** | `/dashboard#topology` | Traffic map, inline ML auto-blocking toggle, OpenAPI and unified BOM export |
+| **Extension live feed** | `/extension/live` | Scans streamed from the browser extension in real time |
+| **Feature matrix** | `/comparison` | Capability comparison with commercial tools, plus hands-on guides |
+
+**Keyboard shortcuts:** <kbd>Ctrl</kbd>+<kbd>K</kbd> command palette · <kbd>/</kbd> focus search · <kbd>1</kbd>–<kbd>6</kbd> switch dashboard views · <kbd>R</kbd> refresh · <kbd>Ctrl</kbd>+<kbd>Enter</kbd> run a scan.
+
+Everything is served from your machine: fonts and scripts are bundled, nothing is loaded from a CDN, and generated reports work offline (with a Print / PDF button).
+
+| ![Anomalies in dark mode](visuals/17_console_anomalies_dark.png) | ![Scanner results](visuals/18_console_scanner_results.png) |
+|---|---|
+| ![Comparison report](visuals/19_comparison_report.png) | ![Browser side panel](visuals/20_extension_side_panel.png) |
+
+**Configuration** (environment variables for the `monitoring` service — already set in `docker-compose.yml`):
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `UPSTREAM_URL` | `http://localhost:8000` | Where the proxy on :9000 forwards traffic |
+| `VULNERABLE_API_URL` | `UPSTREAM_URL` | Lab target used by presets and the comparison runner |
+| `HARDENED_API_URL` | `http://hardened-api:8001` | Hardened lab target |
+| `REPORTS_DIR` | `/reports`, else `./api-security-project/reports` | Where scan and comparison reports are saved |
+| `DB_PATH` | `monitoring/data/traffic.db` | SQLite traffic log |
 
 ---
 

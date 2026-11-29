@@ -510,8 +510,7 @@
   function chartAnomReasons() {
     const c = MZ.chartColors(), e = countBy(S.anomalies, a => (a.anomaly_reason || "Unknown").replace(/^INLINE_BLOCKED \((.*)\)$/, "$1"));
     if (!e.length) return emptyDonut("c-anom-reasons", "No detections");
-    upsert("c-anom-reasons", "doughnut", { labels: e.map(x => shortPath(x[0], 30)), datasets: [{ data: e.map(x => x[1]), backgroundColor: e.map((_, i) => c.series[i % c.series.length]), borderColor: MZ.cssVar("--surface"), borderWidth: 2 }] },
-      Object.assign(donutOpts(), { plugins: Object.assign(donutOpts().plugins, { legend: { position: "bottom", labels: donutOpts().plugins.legend.labels } }) }));
+    upsert("c-anom-reasons", "doughnut", { labels: e.map(x => shortPath(x[0].replace(/ (Detected|Attempt|Payload Detected)$/, ""), 24)), datasets: [{ data: e.map(x => x[1]), backgroundColor: e.map((_, i) => c.series[i % c.series.length]), borderColor: MZ.cssVar("--surface"), borderWidth: 2 }] }, donutOpts());
   }
   function chartAnomMethods() {
     const e = countBy(S.anomalies, a => a.method || "?"), col = METHOD_COLOR();
