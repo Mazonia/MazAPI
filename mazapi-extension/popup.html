@@ -4,22 +4,12 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>MazAPI BOLT Security Suite</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="popup.css">
 </head>
 <body>
 <header>
   <div class="brand">
-    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="26" height="26" class="brand-logo">
-      <defs>
-        <linearGradient id="epri" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#00e599"/><stop offset="100%" stop-color="#6366f1"/></linearGradient>
-        <filter id="egl"><feGaussianBlur stdDeviation="3" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
-      </defs>
-      <polygon points="100,24 161,59 161,129 100,164 39,129 39,59" fill="url(#epri)" fill-opacity="0.14"/>
-      <polygon points="100,24 161,59 161,129 100,164 39,129 39,59" fill="none" stroke="url(#epri)" stroke-width="3" filter="url(#egl)"/>
-      <path d="M68,120 L68,65 L100,96 L132,65 L132,120" fill="none" stroke="#f8fafc" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
-    </svg>
+    <svg viewBox="0 0 34 34" width="26" height="26" class="brand-logo" aria-hidden="true"><rect width="34" height="34" rx="10" fill="#1f4a5b"/><path d="M9 22V11.5l8 7 8-7V22" fill="none" stroke="#f4eee4" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M7 27c2 0 2-1.6 4-1.6s2 1.6 4 1.6 2-1.6 4-1.6 2 1.6 4 1.6 2-1.6 4-1.6" fill="none" stroke="#d9733f" stroke-width="1.9" stroke-linecap="round"/></svg>
     MazAPI <span>BOLT Side Panel</span>
   </div>
   <div class="header-actions">
@@ -38,19 +28,19 @@
   <button class="threat-btn" id="btn-view-threat">View</button>
 </div>
 
-<div class="tabs">
-  <button class="tab active" data-tab="discover" data-tooltip="Auto-captures API endpoints and traffic as you browse" data-tip-dir="down">&#128269; Capture</button>
-  <button class="tab" data-tab="auth" data-tooltip="Harvested JWTs, API keys, Bearer tokens and cookies" data-tip-dir="down">&#128273; Auth</button>
-  <button class="tab" data-tab="replay" data-tooltip="Request Editor, Smart Parameter Picker &amp; Replay" data-tip-dir="down">&#9874; Replay</button>
-  <button class="tab" data-tab="openapi" data-tooltip="Selectively export captured endpoints to OpenAPI 3.0" data-tip-dir="down">&#128196; OAS</button>
-  <button class="tab" data-tab="threats" data-tooltip="Threat score, attack-surface map and correlated attack chains" data-tip-dir="down">&#128737; Threats</button>
-  <button class="tab" data-tab="scan" data-tooltip="Run OWASP API Top 10 active security scanner" data-tip-dir="down">&#9654; Scan</button>
-  <button class="tab" data-tab="results" data-tooltip="Scan findings, severity tags and evidence" data-tip-dir="down">&#128203; Results</button>
-  <button class="tab" data-tab="live" data-tooltip="Real-time stream of intercepted requests" data-tip-dir="down">&#9673; Live</button>
-  <button class="tab" data-tab="history" data-tooltip="Previous scans history" data-tip-dir="down">&#128340; History</button>
-  <button class="tab" data-tab="comparison" id="btn-tab-comparison" data-tooltip="Interactive Feature Comparison Matrix Workbench" data-tip-dir="down">&#128202; Matrix</button>
-  <button class="tab" data-tab="guide" data-tooltip="Feature walkthrough and interactive usage guide" data-tip-dir="down">&#128214; Guide</button>
-  <button class="tab" data-tab="settings" data-tooltip="Settings &amp; Dashboard links" data-tip-dir="down">&#9881;</button>
+<div class="tabs" role="tablist">
+  <button class="tab active" data-tab="discover" data-tooltip="Auto-captures API endpoints and traffic as you browse" data-tip-dir="down"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg><span>Capture</span></button>
+  <button class="tab" data-tab="auth" data-tooltip="Harvested JWTs, API keys, Bearer tokens and cookies" data-tip-dir="down"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6M15.5 7.5l3 3L22 7l-3-3"/></svg><span>Auth</span></button>
+  <button class="tab" data-tab="replay" data-tooltip="Request Editor, Smart Parameter Picker &amp; Replay" data-tip-dir="down"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg><span>Replay</span></button>
+  <button class="tab" data-tab="scan" data-tooltip="Run OWASP API Top 10 active security scanner" data-tip-dir="down"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19.07 4.93A10 10 0 0 0 6.99 3.34"/><path d="M2.29 9.62A10 10 0 1 0 21.31 8.35"/><path d="M16.24 7.76A6 6 0 1 0 8.23 16.67"/><circle cx="12" cy="12" r="2"/><path d="m13.41 10.59 5.66-5.66"/></svg><span>Scan</span></button>
+  <button class="tab" data-tab="results" data-tooltip="Scan findings, severity tags and evidence" data-tip-dir="down"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="m9 15 2 2 4-4"/></svg><span>Results</span></button>
+  <button class="tab" data-tab="threats" data-tooltip="Threat score, attack-surface map and correlated attack chains" data-tip-dir="down"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="M12 8v4M12 16h.01"/></svg><span>Threats</span></button>
+  <button class="tab" data-tab="live" data-tooltip="Real-time stream of intercepted requests" data-tip-dir="down"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg><span>Live</span></button>
+  <button class="tab" data-tab="openapi" data-tooltip="Selectively export captured endpoints to OpenAPI 3.0" data-tip-dir="down"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5c0 1.1.9 2 2 2h1M16 21h1a2 2 0 0 0 2-2v-5c0-1.1.9-2 2-2a2 2 0 0 1-2-2V5a2 2 0 0 0-2-2h-1"/></svg><span>OAS</span></button>
+  <button class="tab" data-tab="history" data-tooltip="Previous scans history" data-tip-dir="down"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg><span>History</span></button>
+  <button class="tab" data-tab="comparison" id="btn-tab-comparison" data-tooltip="Interactive Feature Comparison Matrix Workbench" data-tip-dir="down"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v18"/><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18M3 15h18"/></svg><span>Matrix</span></button>
+  <button class="tab" data-tab="guide" data-tooltip="Feature walkthrough and interactive usage guide" data-tip-dir="down"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg><span>Guide</span></button>
+  <button class="tab" data-tab="settings" aria-label="Settings" data-tooltip="Settings &amp; Dashboard links" data-tip-dir="down"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 4h-7M10 4H3M21 12h-9M8 12H3M21 20h-5M12 20H3M14 2v4M8 10v4M16 18v4"/></svg><span>Settings</span></button>
 </div>
 
 <!-- ── Tab 1: Captured APIs ───────────────────────────────────────────────── -->

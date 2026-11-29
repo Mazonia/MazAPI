@@ -1,3 +1,7 @@
+/* Escape any value that originates outside the extension (pages, traffic, tokens,
+   scan results) before it is placed into innerHTML. */
+const esc = (v) => String(v == null ? "" : v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
 // MazAPI Scanner — Popup Script v2.2
 
 let _showAllEndpoints = false;
@@ -11,7 +15,7 @@ let _liveTimer        = null;
 // ── Theme system ───────────────────────────────────────────────────────────────
 (function initTheme() {
   chrome.storage.local.get('mazapiTheme', res => {
-    const theme = res?.mazapiTheme || 'dark';
+    const theme = res?.mazapiTheme || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
     applyTheme(theme);
   });
 })();
@@ -75,32 +79,32 @@ function decodeJWT(token) {
     const sub  = pay.sub || pay.user_id || pay.userId || pay.email || '';
     const iss  = pay.iss || '';
 
-    const ALG_COLOR = alg === 'none' ? '#f85149' : alg.startsWith('HS') ? '#e3b341' : '#3fb950';
+    const ALG_COLOR = alg === 'none' ? 'var(--red)' : alg.startsWith('HS') ? 'var(--amber)' : 'var(--green)';
     const algWarn   = alg === 'none' ? ' ⚠ CRITICAL: alg=none bypass risk!' : alg.startsWith('HS') ? ' (symmetric)' : '';
     let expHtml = '';
     if (exp) {
       const diff = exp - now;
       if (diff < 0) {
-        expHtml = `<span style="color:#f85149">&#10007; Expired ${Math.abs(Math.round(diff/60))} min ago</span>`;
+        expHtml = `<span style="color:var(--red)">&#10007; Expired ${Math.abs(Math.round(diff/60))} min ago</span>`;
       } else if (diff < 300) {
-        expHtml = `<span style="color:#e3b341">&#9888; Expires in ${Math.round(diff/60)} min</span>`;
+        expHtml = `<span style="color:var(--amber)">&#9888; Expires in ${Math.round(diff/60)} min</span>`;
       } else {
         const d = new Date(exp * 1000);
-        expHtml = `<span style="color:#3fb950">&#10003; Valid until ${d.toLocaleTimeString()}</span>`;
+        expHtml = `<span style="color:var(--green)">&#10003; Valid until ${d.toLocaleTimeString()}</span>`;
       }
     } else {
-      expHtml = '<span style="color:#f85149">&#9888; No expiry (exp claim missing)</span>';
+      expHtml = '<span style="color:var(--red)">&#9888; No expiry (exp claim missing)</span>';
     }
 
     const rows = [
-      `<tr><td style="color:#8b949e;padding-right:8px">alg</td><td style="color:${ALG_COLOR};font-weight:700">${alg}${algWarn}</td></tr>`,
-      expHtml ? `<tr><td style="color:#8b949e">exp</td><td>${expHtml}</td></tr>` : '',
-      sub ? `<tr><td style="color:#8b949e">sub</td><td style="color:#c9d1d9">${String(sub).slice(0, 40)}</td></tr>` : '',
-      iss ? `<tr><td style="color:#8b949e">iss</td><td style="color:#c9d1d9">${String(iss).slice(0, 40)}</td></tr>` : '',
+      `<tr><td style="color:var(--text2);padding-right:8px">alg</td><td style="color:${ALG_COLOR};font-weight:700">${esc(alg)}${algWarn}</td></tr>`,
+      expHtml ? `<tr><td style="color:var(--text2)">exp</td><td>${expHtml}</td></tr>` : '',
+      sub ? `<tr><td style="color:var(--text2)">sub</td><td style="color:var(--text)">${esc(String(sub).slice(0, 40))}</td></tr>` : '',
+      iss ? `<tr><td style="color:var(--text2)">iss</td><td style="color:var(--text)">${esc(String(iss).slice(0, 40))}</td></tr>` : '',
     ].filter(Boolean).join('');
 
-    return `<div style="background:#0d1117;border:1px solid #21262d;border-radius:4px;padding:6px 8px;margin-top:4px;font-size:.75em">
-      <div style="color:#58a6ff;font-weight:600;margin-bottom:4px">&#128273; JWT Decoded</div>
+    return `<div style="background:var(--code-bg);border:1px solid var(--border);border-radius:4px;padding:6px 8px;margin-top:4px;font-size:.75em">
+      <div style="color:var(--cyan);font-weight:600;margin-bottom:4px">&#128273; JWT Decoded</div>
       <table style="border-collapse:collapse;width:100%">${rows}</table>
     </div>`;
   } catch (_) { return ''; }
@@ -169,19 +173,19 @@ function renderDiscovered(session, activeTabUrl = "") {
     const short = tok.length > 60 ? tok.slice(0, 60) + "…" : tok;
     document.getElementById("scan-token").value = tok;
     const jwtInfo = decodeJWT(tok);
-    tokenArea.innerHTML = `<div class="token-label">Bearer Token (captured)</div><div class="token-box" title="${tok}">${short}</div>${jwtInfo}`;
+    tokenArea.innerHTML = `<div class="token-label">Bearer Token (captured)</div><div class="token-box" title="${esc(tok)}">${esc(short)}</div>${jwtInfo}`;
   } else if (session.apiKeys?.length) {
     const k = session.apiKeys[0];
-    tokenArea.innerHTML = `<div class="token-label">${k.header}</div><div class="token-box">${k.value}</div>`;
+    tokenArea.innerHTML = `<div class="token-label">${esc(k.header)}</div><div class="token-box">${esc(k.value)}</div>`;
   } else {
-    tokenArea.innerHTML = `<div style="color:#8b949e;font-size:.82em;margin-bottom:8px">No token captured — log in to capture auth credentials.</div>`;
+    tokenArea.innerHTML = `<div style="color:var(--text2);font-size:.82em;margin-bottom:8px">No token captured — log in to capture auth credentials.</div>`;
   }
 
   // Key warnings
   const warnings = document.getElementById("key-warnings");
   if (session.hardcoded_keys?.length) {
     warnings.innerHTML = session.hardcoded_keys.slice(0, 2).map(k =>
-      `<div class="key-warning">&#9888; Hardcoded credential in page JS: <code>${k.value.slice(0, 24)}…</code></div>`
+      `<div class="key-warning">&#9888; Hardcoded credential in page JS: <code>${esc(k.value.slice(0, 24))}…</code></div>`
     ).join("");
   }
 
@@ -218,12 +222,12 @@ function renderDiscovered(session, activeTabUrl = "") {
   const API_DOC_RE = /\/(swagger(?:-ui)?|api[-_]?docs?|openapi|redoc|graphql|playground|voyager|altair|graphiql)\b/i;
   const visibleEps = _showAllEndpoints ? eps : eps.slice(0, 20);
   const epRows = visibleEps.map(([path, data]) => {
-    const methods  = (data.methods || []).map(m => `<span class="badge badge-${m.toLowerCase()}">${m}</span>`).join("");
-    const authNote = data.authRequired ? '<span style="color:#e3b341;font-size:.77em"> &#128274; auth required</span>' : "";
+    const methods  = (data.methods || []).map(m => `<span class="badge badge-${esc(m.toLowerCase())}">${esc(m)}</span>`).join("");
+    const authNote = data.authRequired ? '<span style="color:var(--amber);font-size:.77em"> &#128274; auth required</span>' : "";
     const docWarn  = API_DOC_RE.test(path)
-      ? '<span style="color:#f85149;font-size:.77em" title="API documentation endpoint exposed — disable in production"> &#9888; docs exposed</span>'
+      ? '<span style="color:var(--red);font-size:.77em" title="API documentation endpoint exposed — disable in production"> &#9888; docs exposed</span>'
       : "";
-    return `<div class="endpoint-item"><div class="endpoint-path">${path}</div><div class="endpoint-meta">${methods}${authNote}${docWarn}</div></div>`;
+    return `<div class="endpoint-item"><div class="endpoint-path">${esc(path)}</div><div class="endpoint-meta">${methods}${authNote}${docWarn}</div></div>`;
   }).join("");
 
   const toggleBtn = eps.length > 20
@@ -354,20 +358,20 @@ function renderResults(results, score, target) {
   const vulnCount  = results.filter(r => r.vulnerable).length;
   const totalCount = results.length;
   const sc         = score ?? Math.round((1 - vulnCount / totalCount) * 100);
-  const scoreColor = sc >= 90 ? "#3fb950" : sc >= 70 ? "#e3b341" : "#f85149";
+  const scoreColor = sc >= 90 ? "var(--green)" : sc >= 70 ? "var(--amber)" : "var(--red)";
   const newCount   = results.filter(r => r.regression === "NEW").length;
   const fixedCount = results.filter(r => r.regression === "FIXED").length;
 
   document.getElementById("score-area").innerHTML = `
     <div class="score-row">
       <div class="score-card"><div class="score-num" style="color:${scoreColor}">${sc}%</div><div class="score-lbl">Score</div></div>
-      <div class="score-card"><div class="score-num" style="color:#f85149">${vulnCount}</div><div class="score-lbl">Vulnerable</div></div>
-      <div class="score-card"><div class="score-num" style="color:#3fb950">${totalCount - vulnCount}</div><div class="score-lbl">Secure</div></div>
-      <div class="score-card"><div class="score-num" style="color:#e3b341">${totalCount}</div><div class="score-lbl">Total</div></div>
+      <div class="score-card"><div class="score-num" style="color:var(--red)">${vulnCount}</div><div class="score-lbl">Vulnerable</div></div>
+      <div class="score-card"><div class="score-num" style="color:var(--green)">${totalCount - vulnCount}</div><div class="score-lbl">Secure</div></div>
+      <div class="score-card"><div class="score-num" style="color:var(--amber)">${totalCount}</div><div class="score-lbl">Total</div></div>
     </div>
-    ${newCount || fixedCount ? `<div style="font-size:.78em;color:#8b949e;text-align:center;margin-bottom:8px">
-      ${newCount   ? `<span style="color:#f85149;margin-right:8px">&#9650; ${newCount} new</span>` : ""}
-      ${fixedCount ? `<span style="color:#3fb950">&#9660; ${fixedCount} fixed</span>` : ""}
+    ${newCount || fixedCount ? `<div style="font-size:.78em;color:var(--text2);text-align:center;margin-bottom:8px">
+      ${newCount   ? `<span style="color:var(--red);margin-right:8px">&#9650; ${newCount} new</span>` : ""}
+      ${fixedCount ? `<span style="color:var(--green)">&#9660; ${fixedCount} fixed</span>` : ""}
     </div>` : ""}`;
 
   document.getElementById("export-bar").style.display = "block";
@@ -380,13 +384,13 @@ function renderResults(results, score, target) {
 
 function buildResultCard(r, target, fps) {
   const fp      = fps[`${target}::${r.test}`];
-  const SEV_CLR = { CRITICAL: "#ff6b6b", HIGH: "#f85149", MEDIUM: "#e3b341", LOW: "#58a6ff" };
-  const sev     = SEV_CLR[r.severity] || "#8b949e";
+  const SEV_CLR = { CRITICAL: "var(--red)", HIGH: "var(--red)", MEDIUM: "var(--amber)", LOW: "var(--cyan)" };
+  const sev     = SEV_CLR[r.severity] || "var(--text2)";
   const isVuln  = r.vulnerable && !fp;
-  const REG_CLR = { NEW: "#f85149", RECURRING: "#e3b341", FIXED: "#3fb950" };
+  const REG_CLR = { NEW: "var(--red)", RECURRING: "var(--amber)", FIXED: "var(--green)" };
 
   const fpBadge  = fp ? `<span class="badge-fp">${fp.state === "fp" ? "FALSE POSITIVE" : "ACCEPTED RISK"}</span>` : "";
-  const regBadge = r.regression ? `<span class="badge-reg" style="border-color:${REG_CLR[r.regression]};color:${REG_CLR[r.regression]}">${r.regression}</span>` : "";
+  const regBadge = r.regression ? `<span class="badge-reg" style="border-color:${REG_CLR[r.regression]};color:${REG_CLR[r.regression]}">${esc(r.regression)}</span>` : "";
 
   const compHtml = r.compliance ? `<div class="compliance-row">
     <span class="comp-chip">PCI-DSS</span> ${(r.compliance.pci_dss || []).join(", ")} &nbsp;
@@ -396,8 +400,8 @@ function buildResultCard(r, target, fps) {
 
   const evHtml = r.evidence ? `<details class="evidence-block">
     <summary>Evidence</summary>
-    <div class="evidence-pre">${r.evidence.request.method} ${r.evidence.request.url}${r.evidence.request.body ? "\nBody: "+r.evidence.request.body : ""}
-&#8594; HTTP ${r.evidence.response.status}${r.evidence.response.snippet ? "\n"+r.evidence.response.snippet : ""}</div>
+    <div class="evidence-pre">${esc(r.evidence.request.method)} ${esc(r.evidence.request.url)}${r.evidence.request.body ? "\nBody: "+esc(r.evidence.request.body) : ""}
+&#8594; HTTP ${esc(r.evidence.response.status)}${r.evidence.response.snippet ? "\n"+esc(r.evidence.response.snippet) : ""}</div>
   </details>` : "";
 
   const fpBtn = r.vulnerable
@@ -408,12 +412,12 @@ function buildResultCard(r, target, fps) {
 
   return `<div class="result-item ${isVuln ? "result-vuln" : "result-safe"}${fp ? " result-fp" : ""}" data-test="${encodeURIComponent(r.test)}">
     <div class="result-hdr">
-      <span class="result-title" style="color:${isVuln ? sev : "#3fb950"}">${isVuln ? "&#10007;" : "&#10003;"} ${r.test}</span>
-      <span class="sev-badge" style="color:${sev}">${r.severity}</span>
+      <span class="result-title" style="color:${isVuln ? sev : "var(--green)"}">${isVuln ? "&#10007;" : "&#10003;"} ${esc(r.test)}</span>
+      <span class="sev-badge" style="color:${sev}">${esc(r.severity)}</span>
     </div>
     ${regBadge}${fpBadge}
-    <div class="result-cat">${r.category}</div>
-    <div class="result-detail">${r.actual}</div>
+    <div class="result-cat">${esc(r.category)}</div>
+    <div class="result-detail">${esc(r.actual)}</div>
     ${compHtml}${evHtml}${fpBtn}
   </div>`;
 }
@@ -544,7 +548,7 @@ function renderThreats() {
   const CIRC = 351.86;
   const arc  = document.getElementById("ring-arc");
   const grade = results.length ? gradeFor(results) : "—";
-  const color = score >= 90 ? "#00c896" : score >= 70 ? "#f5a623" : "#ff4d6a";
+  const color = score >= 90 ? "var(--green)" : score >= 70 ? "var(--amber)" : "var(--red)";
   // Force a reflow so the transition runs each time the tab opens
   arc.style.strokeDashoffset = String(CIRC);
   // eslint-disable-next-line no-unused-expressions
@@ -591,7 +595,7 @@ function renderAttackMap() {
 
     const W = 340, H = Math.max(150, 90 + eps.length * 14), cx = W / 2, cy = H / 2;
     const R = Math.min(cx, cy) - 36;
-    const SEV_COLOR = { CRITICAL: "#ff4d6a", HIGH: "#f85149", MEDIUM: "#f5a623", LOW: "#58a6ff", none: "#2d3a4d" };
+    const SEV_COLOR = { CRITICAL: "#e05555", HIGH: "#d9733f", MEDIUM: "#d1a243", LOW: "#5f97a8", none: "#7d8b8c" };
 
     // worst severity touching each endpoint, from results that name it in evidence/actual
     const worst = {};
@@ -618,7 +622,7 @@ function renderAttackMap() {
     }
 
     const edgeSvg = edges.map(([a, b]) =>
-      `<line x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}" stroke="#ff4d6a" stroke-width="1.4" stroke-dasharray="3 3" opacity=".7"/>`
+      `<line x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}" stroke="#d9733f" stroke-width="1.4" stroke-dasharray="3 3" opacity=".7"/>`
     ).join("");
 
     const nodeSvg = pts.map(p => {
@@ -627,13 +631,13 @@ function renderAttackMap() {
       const ring = worst[p.ep] !== "none"
         ? `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="9" fill="none" stroke="${c}" stroke-width="2" opacity=".55"/>`
         : "";
-      return `${ring}<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4.5" fill="${c}"><title>${p.ep} — ${worst[p.ep]}</title></circle>
-        <text class="node-label" x="${p.x.toFixed(1)}" y="${(p.y + (p.y < cy ? -10 : 16)).toFixed(1)}" text-anchor="middle">${label}</text>`;
+      return `${ring}<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4.5" fill="${c}"><title>${esc(p.ep)} — ${esc(worst[p.ep])}</title></circle>
+        <text class="node-label" x="${p.x.toFixed(1)}" y="${(p.y + (p.y < cy ? -10 : 16)).toFixed(1)}" text-anchor="middle">${esc(label)}</text>`;
     }).join("");
 
     box.innerHTML = `<svg viewBox="0 0 ${W} ${H}">
-      <circle cx="${cx}" cy="${cy}" r="3" fill="#00d4ff"/><text class="node-label" x="${cx}" y="${cy + 14}" text-anchor="middle" fill="#00d4ff">API</text>
-      ${pts.map(p => `<line x1="${cx}" y1="${cy}" x2="${p.x.toFixed(1)}" y2="${p.y.toFixed(1)}" stroke="#1a2230" stroke-width="1"/>`).join("")}
+      <circle cx="${cx}" cy="${cy}" r="3" fill="#6aa6b8"/><text class="node-label" x="${cx}" y="${cy + 14}" text-anchor="middle" fill="#6aa6b8">API</text>
+      ${pts.map(p => `<line x1="${cx}" y1="${cy}" x2="${p.x.toFixed(1)}" y2="${p.y.toFixed(1)}" stroke="currentColor" stroke-opacity=".18" stroke-width="1"/>`).join("")}
       ${edgeSvg}${nodeSvg}
     </svg>`;
   });
@@ -647,12 +651,12 @@ function renderChains() {
     return;
   }
   box.innerHTML = chains.map(c => `
-    <div class="chain-card sev-${c.severity}">
+    <div class="chain-card sev-${esc(c.severity)}">
       <div class="chain-hdr">
-        <span class="chain-title">&#9888; ${c.title}</span>
-        <span class="chain-sev">${c.severity}</span>
+        <span class="chain-title">&#9888; ${esc(c.title)}</span>
+        <span class="chain-sev">${esc(c.severity)}</span>
       </div>
-      <div class="chain-narrative">${c.narrative}</div>
+      <div class="chain-narrative">${esc(c.narrative)}</div>
       <div class="chain-evidence"><b>Chained from:</b>
         <ul>${(c.evidence || []).map(e => `<li>${e}</li>`).join("")}</ul>
       </div>
@@ -674,10 +678,10 @@ function renderLive() {
         ? '<span class="lv-flag" title="sensitive path or server error">&#9888;</span>'
         : (l.verdict === "watch" ? '<span class="lv-flag" title="ID in path or missing auth">&#9679;</span>' : "");
       const path = (l.path || "").length > 52 ? l.path.slice(0, 51) + "…" : (l.path || "");
-      return `<div class="live-line v-${l.verdict}">
-        <span class="lv-method">${l.method}</span>
-        <span class="lv-status">${l.status}</span>
-        <span class="lv-path" title="${l.path || ""}">${path}</span>${flag}
+      return `<div class="live-line v-${esc(l.verdict)}">
+        <span class="lv-method">${esc(l.method)}</span>
+        <span class="lv-status">${esc(l.status)}</span>
+        <span class="lv-path" title="${esc(l.path || "")}">${esc(path)}</span>${flag}
       </div>`;
     }).join("");
     box.scrollTop = box.scrollHeight;
@@ -708,24 +712,24 @@ function renderHistory() {
     }
     list.innerHTML = history.map((h, idx) => {
       const sc    = h.score;
-      const color = sc >= 90 ? "#3fb950" : sc >= 70 ? "#e3b341" : "#f85149";
+      const color = sc >= 90 ? "var(--green)" : sc >= 70 ? "var(--amber)" : "var(--red)";
       const date  = new Date(h.date).toLocaleString();
       const newC  = h.results?.filter(r => r.regression === "NEW")?.length ?? 0;
       const fixC  = h.results?.filter(r => r.regression === "FIXED")?.length ?? 0;
       const hasFullResults = h.results?.length && h.results[0].severity;
       return `<div class="history-item" data-idx="${idx}" style="cursor:pointer">
         <div class="history-hdr">
-          <span class="history-target">${h.target}</span>
+          <span class="history-target">${esc(h.target)}</span>
           <span style="font-size:1.1em;font-weight:700;color:${color}">${sc}%</span>
         </div>
         <div class="history-meta">${date} &nbsp;|&nbsp; ${h.vulnerable}/${h.total} vulnerable
-          ${newC  ? `&nbsp;<span style="color:#f85149">+${newC} new</span>` : ""}
-          ${fixC  ? `&nbsp;<span style="color:#3fb950">-${fixC} fixed</span>` : ""}
+          ${newC  ? `&nbsp;<span style="color:var(--red)">+${newC} new</span>` : ""}
+          ${fixC  ? `&nbsp;<span style="color:var(--green)">-${fixC} fixed</span>` : ""}
         </div>
         <div style="margin-top:5px">
           ${hasFullResults
             ? `<button class="export-btn history-view-btn" data-idx="${idx}" style="font-size:.75em;padding:3px 8px" data-tooltip="Load these results into the Results tab without rescanning">&#128269; View Results</button>`
-            : `<span style="font-size:.73em;color:#8b949e;font-style:italic">Rescan to get detailed results</span>`
+            : `<span style="font-size:.73em;color:var(--text2);font-style:italic">Rescan to get detailed results</span>`
           }
         </div>
       </div>`;
@@ -765,12 +769,12 @@ function loadHistoryResults(h, allHistory) {
   const fixes = (h.results || []).filter(r => r.regression === "FIXED");
   const direction = fixes.length > news.length ? "improved"
                   : news.length > fixes.length ? "regressed" : "unchanged";
-  const dirColor  = direction === "improved" ? "#00c896" : direction === "regressed" ? "#ff4d6a" : "#8b949e";
+  const dirColor  = direction === "improved" ? "var(--green)" : direction === "regressed" ? "var(--red)" : "var(--text2)";
   const banner = (news.length || fixes.length)
     ? `<div class="diff-banner" style="border-color:${dirColor}">
          <span style="color:${dirColor};font-weight:700">Security ${direction}</span>
-         ${fixes.length ? `<span style="color:#00c896">&#9660; ${fixes.length} fixed</span>` : ""}
-         ${news.length  ? `<span style="color:#ff4d6a">&#9650; ${news.length} new</span>`   : ""}
+         ${fixes.length ? `<span style="color:var(--green)">&#9660; ${fixes.length} fixed</span>` : ""}
+         ${news.length  ? `<span style="color:var(--red)">&#9650; ${news.length} new</span>`   : ""}
        </div>`
     : "";
   const scoreArea = document.getElementById("score-area");
@@ -912,7 +916,7 @@ function renderAuth() {
             <div class="key-card-hdr">
               <span class="key-name">Bearer Token #${idx + 1}</span>
             </div>
-            <div class="key-masked"><code>${short}</code></div>
+            <div class="key-masked"><code>${esc(short)}</code></div>
             ${decodeJWT(tok)}
           </div>
         `;
@@ -922,9 +926,9 @@ function renderAuth() {
         html += `
           <div class="key-card" style="border-left-color: var(--amber); margin-bottom: 8px;">
             <div class="key-card-hdr">
-              <span class="key-name">${k.header}</span>
+              <span class="key-name">${esc(k.header)}</span>
             </div>
-            <div class="key-masked"><code>${k.value}</code></div>
+            <div class="key-masked"><code>${esc(k.value)}</code></div>
           </div>
         `;
       });
@@ -969,7 +973,7 @@ function initReplay() {
         optionsHtml += '<option value="role=admin">role=admin (Privilege Escalation)</option>';
         optionsHtml += '<option value="is_admin=true">is_admin=true (Mass Assignment)</option>';
         Object.keys(paramMap).forEach(p => {
-          optionsHtml += `<option value="${p}=2">${p}=2 (Observed in Path)</option>`;
+          optionsHtml += `<option value="${esc(p)}=2">${esc(p)}=2 (Observed in Path)</option>`;
         });
         picker.innerHTML = optionsHtml;
       }
@@ -1065,9 +1069,9 @@ function initOAS() {
         const methods = (data.methods || ["GET"]).join(", ");
         html += `
           <label class="oas-check-item">
-            <input type="checkbox" checked class="oas-ep-checkbox" data-path="${path}" data-methods="${methods}" data-auth="${data.authRequired}">
-            <span style="color: var(--accent); font-weight: 700;">${methods}</span>
-            <span style="flex: 1; overflow: hidden; text-overflow: ellipsis;">${path}</span>
+            <input type="checkbox" checked class="oas-ep-checkbox" data-path="${esc(path)}" data-methods="${esc(methods)}" data-auth="${data.authRequired}">
+            <span style="color: var(--accent); font-weight: 700;">${esc(methods)}</span>
+            <span style="flex: 1; overflow: hidden; text-overflow: ellipsis;">${esc(path)}</span>
           </label>
         `;
       });
