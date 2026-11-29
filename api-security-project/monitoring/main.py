@@ -6,9 +6,10 @@ import json as _json
 import os
 import re as _re
 import subprocess
+import sys
 import time
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 import aiosqlite
@@ -20,12 +21,33 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 
-from anomaly_detector import detector
+from anomaly_detector import IF_MODEL_PATH, RF_MODEL_PATH, detector
 
 DB_PATH   = os.getenv("DB_PATH", os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "traffic.db"))
 os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
-UPSTREAM  = os.getenv("UPSTREAM_URL", "http://localhost:8000")
-templates = Jinja2Templates(directory=os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates"))
+UPSTREAM     = os.getenv("UPSTREAM_URL", "http://localhost:8000")
+VULN_URL     = os.getenv("VULNERABLE_API_URL", UPSTREAM).rstrip("/")
+HARDENED_URL = os.getenv("HARDENED_API_URL", "http://hardened-api:8001").rstrip("/")
+_HERE        = os.path.dirname(os.path.abspath(__file__))
+
+templates = Jinja2Templates(directory=os.path.join(_HERE, "templates"))
+templates.env.globals["lab"] = {"vuln": VULN_URL, "hard": HARDENED_URL}
+
+
+def _utcnow() -> datetime:
+    """Naive UTC timestamp (datetime.utcnow() is deprecated since Python 3.12)."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+_HTTP: Optional[httpx.AsyncClient] = None
+
+
+def _http() -> httpx.AsyncClient:
+    """Process-wide pooled HTTP client for the proxy and health checks."""
+    global _HTTP
+    if _HTTP is None or _HTTP.is_closed:
+        _HTTP = httpx.AsyncClient(timeout=15, limits=httpx.Limits(max_connections=100, max_keepalive_connections=20))
+    return _HTTP
 
 
 @asynccontextmanager
@@ -46,11 +68,13 @@ async def lifespan(app: FastAPI):
             )
         """)
         await db.commit()
-    import os
-    if not os.path.exists("/data/model.joblib") or not os.path.exists("/data/rf_model.joblib"):
-        subprocess.run(["python", "train_model.py"], check=False)
+    if not (os.path.exists(IF_MODEL_PATH) and os.path.exists(RF_MODEL_PATH)):
+        # First boot: train the ML ensemble off the event loop, then hot-load it.
+        await asyncio.to_thread(subprocess.run, [sys.executable, os.path.join(_HERE, "train_model.py")], cwd=_HERE, check=False)
         detector.reload()
     yield
+    if _HTTP is not None:
+        await _HTTP.aclose()
 
 
 app = FastAPI(lifespan=lifespan)
@@ -90,52 +114,6 @@ from collections import deque as _deque
 _EXT_EVENTS: "_deque[dict]" = _deque(maxlen=500)
 _EXT_SEQ = {"n": 0}
 
-_EXT_LIVE_HTML = """<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>MazAPI - Live Extension Results</title>
-<style>
-*{box-sizing:border-box;margin:0;padding:0}
-body{font-family:system-ui,'Segoe UI',sans-serif;background:#0d1117;color:#c9d1d9;padding:24px;max-width:980px;margin:0 auto}
-h1{color:#58a6ff;font-size:1.3em;margin-bottom:4px}
-.sub{color:#8b949e;font-size:.85em;margin-bottom:16px}
-.bar{display:flex;gap:10px;align-items:center;margin-bottom:16px;flex-wrap:wrap}
-select{background:#161b22;border:1px solid #30363d;color:#c9d1d9;padding:7px 10px;border-radius:6px;font-size:.85em}
-.dot{width:9px;height:9px;border-radius:50%;background:#3fb950;display:inline-block;animation:pulse 1.5s infinite;margin-right:6px}
-@keyframes pulse{0%,100%{opacity:1}50%{opacity:.3}}
-.card{background:#161b22;border:1px solid #21262d;border-radius:8px;padding:12px 14px;margin-bottom:10px}
-.card .top{display:flex;justify-content:space-between;font-size:.8em;color:#8b949e;margin-bottom:6px}
-.score{font-weight:700}
-.f{font-size:.82em;padding:3px 0;border-top:1px solid #21262d}
-.sev{display:inline-block;min-width:64px;font-weight:700}
-.CRITICAL{color:#f85149}.HIGH{color:#f0883e}.MEDIUM{color:#d29922}.LOW{color:#3fb950}
-.empty{color:#8b949e;text-align:center;padding:40px}
-.disc{margin-top:24px;padding:12px 14px;border:1px solid #21262d;border-radius:8px;color:#8b949e;font-size:.76em;line-height:1.5}
-.disc b{color:#3fb950}
-</style></head><body>
-<h1>MazAPI Live Results</h1>
-<div class="sub"><span class="dot"></span>Streaming scan results from your browser extension. Everything stays on this machine.</div>
-<div class="bar"><label>Site:</label><select id="site" onchange="changeSite()"><option value="">All linked sites</option></select><span id="status" class="sub"></span></div>
-<div id="list"><div class="empty">Waiting for scans. Run a scan in the MazAPI extension with dashboard linking enabled.</div></div>
-<div class="disc"><b>Privacy:</b> MazAPI has no server of its own and collects no telemetry or analytics. Every scan runs locally in your browser, results are stored only on this machine, and this dashboard is served from your own computer (localhost). No user data is stored remotely or leaves your machine. The only outbound requests MazAPI makes are the security tests sent to the target you choose to scan.</div>
-<script>
-var params=new URLSearchParams(location.search);
-var site=params.get('site')||'';var since=0;var seenSites={};
-function changeSite(){site=document.getElementById('site').value;since=0;document.getElementById('list').innerHTML='<div class="empty">Waiting for scans...</div>';}
-function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
-function render(ev){var list=document.getElementById('list');if(list.querySelector('.empty'))list.innerHTML='';
-var fh=(ev.findings||[]).map(function(f){return '<div class="f"><span class="sev '+esc(f.severity)+'">'+esc(f.severity)+'</span> '+esc(f.test||f.label||f.message||'')+(f.category?' <span style="color:#6e7681">['+esc(f.category)+']</span>':'')+'</div>';}).join('');
-var col=ev.score>=80?'#3fb950':ev.score>=50?'#d29922':'#f85149';
-var card=document.createElement('div');card.className='card';
-card.innerHTML='<div class="top"><span>'+esc(ev.target)+'</span><span>'+esc(ev.ts)+'</span></div>'+
-'<div><span class="score" style="color:'+col+'">Score '+esc(ev.score)+'%</span> &middot; <span class="CRITICAL">'+esc(ev.criticals)+' critical</span> &middot; <span class="HIGH">'+esc(ev.highs)+' high</span></div>'+fh;
-list.insertBefore(card,list.firstChild);}
-function poll(){fetch('/extension/live/data?site='+encodeURIComponent(site)+'&since='+since).then(function(r){return r.json();}).then(function(d){
-var sel=document.getElementById('site');(d.sites||[]).forEach(function(s){if(!seenSites[s]){seenSites[s]=1;var o=document.createElement('option');o.value=s;o.textContent=s;if(s===site)o.selected=true;sel.appendChild(o);}});
-(d.events||[]).forEach(function(ev){since=Math.max(since,ev.id);render(ev);});
-document.getElementById('status').textContent='Last update '+new Date().toLocaleTimeString();
-}).catch(function(){document.getElementById('status').textContent='Dashboard offline';});}
-poll();setInterval(poll,3000);
-</script></body></html>"""
 
 
 @app.post("/extension/ingest")
@@ -151,7 +129,7 @@ async def extension_ingest(request: Request):
     site = str(body.get("site") or body.get("target") or "unknown")[:200]
     event = {
         "id":        _EXT_SEQ["n"],
-        "ts":        datetime.utcnow().strftime("%H:%M:%S"),
+        "ts":        _utcnow().strftime("%H:%M:%S"),
         "site":      site,
         "target":    str(body.get("target") or site)[:300],
         "score":     body.get("score"),
@@ -172,8 +150,8 @@ async def extension_live_data(site: str = "", since: int = 0):
 
 
 @app.get("/extension/live", response_class=HTMLResponse, include_in_schema=False)
-async def extension_live():
-    return _EXT_LIVE_HTML
+async def extension_live(request: Request):
+    return templates.TemplateResponse(request, "extension_live.html")
 
 
 @app.get("/monitor/health")
@@ -204,7 +182,7 @@ async def stats():
         anomaly_rate = round(anomalies / total * 100, 1) if total else 0.0
 
         # Requests in last 60 seconds (last 2 minute buckets)
-        now = datetime.utcnow()
+        now = _utcnow()
         cur_min  = now.strftime("%H:%M")
         prev_min = (now - timedelta(minutes=1)).strftime("%H:%M")
         recent = await scalar(
@@ -220,6 +198,8 @@ async def stats():
             try:
                 ts = datetime.strptime(row[0], "%H:%M:%S").replace(
                     year=now.year, month=now.month, day=now.day)
+                if ts > now:  # logged before midnight UTC
+                    ts -= timedelta(days=1)
                 diff = int((now - ts).total_seconds())
                 last_anomaly_secs = max(0, diff)
             except Exception:
@@ -272,7 +252,7 @@ async def timeline(minutes: int = 60):
 
     counts = {r["minute"]: {"total": r["total"], "anomalies": r["anomalies"] or 0} for r in raw_rows}
     
-    now = datetime.utcnow()
+    now = _utcnow()
     ref_time = now
     if raw_rows:
         latest_min = raw_rows[0]["minute"]
@@ -339,7 +319,7 @@ async def anomalies(limit: int = 200):
 
 @app.get("/dashboard", response_class=HTMLResponse, include_in_schema=False)
 async def dashboard(request: Request):
-    return templates.TemplateResponse("dashboard.html", {"request": request})
+    return templates.TemplateResponse(request, "dashboard.html")
 
 
 # ── generic external scanner ───────────────────────────────────────────────────
@@ -549,7 +529,7 @@ async def external_scan(req: ScanRequest):
         if not pre_scan["target_reachable"]:
             return JSONResponse({
                 "target": req.target,
-                "timestamp": datetime.utcnow().strftime("%Y-%m-%d %H:%M UTC"),
+                "timestamp": _utcnow().strftime("%Y-%m-%d %H:%M UTC"),
                 "score": 0, "total_tests": 0, "total_vulnerable": 0,
                 "categories": [],
                 "pre_scan": {**pre_scan,
@@ -1505,7 +1485,7 @@ async def external_scan(req: ScanRequest):
 
     return JSONResponse({
         "target":           req.target,
-        "timestamp":        datetime.utcnow().strftime("%Y-%m-%d %H:%M UTC"),
+        "timestamp":        _utcnow().strftime("%Y-%m-%d %H:%M UTC"),
         "score":            score,
         "total_tests":      total_t,
         "total_vulnerable": total_v,
@@ -1554,7 +1534,7 @@ async def scan_sarif(req: ScanRequest):
         "runs": [{
             "tool": {"driver": {"name": "MazAPI Scanner", "version": "2.0.0", "rules": rules}},
             "results": sarif_results,
-            "properties": {"target": req.target, "scannedAt": datetime.utcnow().isoformat()},
+            "properties": {"target": req.target, "scannedAt": _utcnow().isoformat()},
         }],
     }
     return JSONResponse(sarif, media_type="application/sarif+json")
@@ -1579,7 +1559,7 @@ async def send_scan_webhook(cfg: WebhookConfig):
         "source": "MazAPI Scanner (monitoring service)",
         "target": cfg.target,
         "score":  cfg.score,
-        "scanned_at": datetime.utcnow().isoformat(),
+        "scanned_at": _utcnow().isoformat(),
         "summary": f"{cfg.total_vulnerable}/{cfg.total_tests} tests vulnerable",
         "critical": len(critical),
         "text": f"*MazAPI Alert* — `{cfg.target}`\nScore: *{cfg.score}%* | Vulnerable: {cfg.total_vulnerable}/{cfg.total_tests} | Critical: {len(critical)}",
@@ -1617,7 +1597,7 @@ async def export_postman(req: PostmanRequest):
     collection = {
         "info": {
             "name": f"MazAPI — {req.target}",
-            "description": f"Discovered by MazAPI Scanner on {datetime.utcnow().isoformat()}",
+            "description": f"Discovered by MazAPI Scanner on {_utcnow().isoformat()}",
             "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
         },
         "item": items,
@@ -1642,7 +1622,7 @@ async def export_openapi(req: PostmanRequest):
     spec = {
         "openapi": "3.0.3",
         "info": {"title": f"MazAPI Discovery — {req.target}", "version": "1.0.0",
-                 "description": f"Auto-discovered by MazAPI Scanner on {datetime.utcnow().isoformat()}"},
+                 "description": f"Auto-discovered by MazAPI Scanner on {_utcnow().isoformat()}"},
         "servers": [{"url": req.target}],
         "components": {"securitySchemes": {"bearerAuth": {"type": "http", "scheme": "bearer"}}},
         "paths": paths,
@@ -2206,2694 +2186,17 @@ async def discover_schema(target: str):
     }
 
 
-_SCAN_UI_HTML_V2 = """<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>MazAPI Scanner</title>
-<style>
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Outfit:wght@500;600;700;800&family=Fira+Code:wght@400;500&display=swap');
-
-:root {
-  --bg: #090d16;
-  --surf: #111827;
-  --surf-alt: #1f293d;
-  --border: rgba(255, 255, 255, 0.08);
-  --border-glow: rgba(99, 102, 241, 0.4);
-  --text: #f3f4f6;
-  --text-muted: #9ca3af;
-  --blue: #6366f1;
-  --green: #10b981;
-  --red: #ef4444;
-  --yellow: #f59e0b;
-  --orange: #f97316;
-  --purple: #8b5cf6;
-  --accent-dim: rgba(99, 102, 241, 0.08);
-  --radius: 12px;
-  --shadow: 0 4px 20px rgba(0, 0, 0, 0.35);
-  --font-title: 'Outfit', sans-serif;
-  --font-body: 'Inter', sans-serif;
-}
-
-[data-theme="light"] {
-  --bg: #f8fafc;
-  --surf: #ffffff;
-  --surf-alt: #f1f5f9;
-  --border: rgba(148, 163, 184, 0.2);
-  --border-glow: rgba(79, 70, 229, 0.3);
-  --text: #0f172a;
-  --text-muted: #64748b;
-  --blue: #4f46e5;
-  --green: #059669;
-  --red: #dc2626;
-  --yellow: #d97706;
-  --orange: #ea580c;
-  --purple: #7c3aed;
-  --accent-dim: rgba(79, 70, 229, 0.06);
-  --shadow: 0 4px 20px rgba(149, 157, 165, 0.1);
-}
-
-* { box-sizing: border-box; margin: 0; padding: 0; }
-body {
-  font-family: var(--font-body);
-  background: var(--bg);
-  color: var(--text);
-  min-height: 100vh;
-  transition: background 0.2s, color 0.2s;
-}
-
-nav {
-  background: var(--surf);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  border-bottom: 1px solid var(--border);
-  padding: 0 24px;
-  display: flex;
-  align-items: center;
-  gap: 20px;
-  height: 60px;
-  position: sticky;
-  top: 0;
-  z-index: 100;
-  box-shadow: 0 1px 2px rgba(0,0,0,0.05);
-}
-nav .logo {
-  color: var(--green);
-  font-family: var(--font-title);
-  font-weight: 800;
-  font-size: 1.25em;
-  letter-spacing: -0.02em;
-}
-nav a {
-  color: var(--text-muted);
-  font-size: 0.9em;
-  text-decoration: none;
-  font-weight: 600;
-  transition: color 0.15s;
-}
-nav a:hover {
-  color: var(--blue);
-}
-
-.wrap { max-width: 1000px; margin: 0 auto; padding: 40px 20px; }
-h1 {
-  font-family: var(--font-title);
-  color: var(--text);
-  font-weight: 800;
-  font-size: 2.2em;
-  margin-bottom: 8px;
-  letter-spacing: -0.02em;
-}
-.sub {
-  color: var(--text-muted);
-  font-size: 0.95em;
-  margin-bottom: 24px;
-  line-height: 1.5;
-}
-
-.card {
-  background: var(--surf);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 28px;
-  margin-bottom: 24px;
-  box-shadow: var(--shadow);
-  transition: border-color 0.2s, box-shadow 0.2s;
-}
-.card:hover {
-  border-color: var(--border-glow);
-}
-.card h2 {
-  font-family: var(--font-title);
-  font-size: 1em;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: .08em;
-  color: var(--blue);
-  margin-bottom: 20px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.row { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
-@media (max-width: 768px) {
-  .row { grid-template-columns: 1fr; gap: 0; }
-}
-.field { margin-bottom: 18px; }
-.field label {
-  display: block;
-  font-size: 0.85em;
-  font-weight: 600;
-  color: var(--text);
-  margin-bottom: 8px;
-}
-.field input, .field textarea, .field select, .settings-card input {
-  width: 100%;
-  background: var(--surf-alt);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  color: var(--text);
-  padding: 10px 14px;
-  font-size: 0.9em;
-  font-family: inherit;
-  transition: border-color 0.2s, box-shadow 0.2s;
-}
-.field input:focus, .field textarea:focus, .field select:focus, .settings-card input:focus {
-  outline: none;
-  border-color: var(--blue);
-  box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.15);
-}
-.hint {
-  font-size: 0.78em;
-  color: var(--text-muted);
-  margin-top: 6px;
-  line-height: 1.4;
-}
-
-.auth-tabs {
-  display: flex;
-  gap: 8px;
-  border-bottom: 1px solid var(--border);
-  margin-bottom: 20px;
-  overflow-x: auto;
-}
-.auth-tab {
-  background: none;
-  border: none;
-  border-bottom: 2px solid transparent;
-  color: var(--text-muted);
-  cursor: pointer;
-  padding: 10px 16px;
-  font-size: 0.88em;
-  font-weight: 500;
-  transition: all 0.2s;
-  font-family: inherit;
-  white-space: nowrap;
-}
-.auth-tab:hover {
-  color: var(--text);
-  background: rgba(255,255,255,.02);
-}
-.auth-tab.active {
-  color: var(--blue);
-  border-bottom-color: var(--blue);
-  font-weight: 600;
-}
-
-.disc-row { display: flex; align-items: center; gap: 12px; margin-bottom: 20px; }
-.btn-disc {
-  background: var(--accent-dim);
-  border: 1px solid var(--border);
-  color: var(--blue);
-  border-radius: 8px;
-  padding: 8px 16px;
-  font-size: 0.85em;
-  font-weight: 600;
-  cursor: pointer;
-  font-family: inherit;
-  transition: all 0.2s;
-}
-.btn-disc:hover {
-  background: rgba(99, 102, 241, 0.15);
-  border-color: var(--blue);
-}
-
-.test-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-@media (max-width: 600px) {
-  .test-grid { grid-template-columns: 1fr; }
-}
-.test-lbl {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  padding: 14px;
-  background: var(--surf-alt);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  cursor: pointer;
-  transition: all 0.2s;
-}
-.test-lbl:hover {
-  border-color: var(--blue);
-  background: var(--surf);
-}
-.test-lbl input[type=checkbox] {
-  margin-top: 3px;
-  flex-shrink: 0;
-  accent-color: var(--blue);
-  cursor: pointer;
-  width: 16px;
-  height: 16px;
-}
-.cat-name {
-  display: block;
-  font-size: 0.9em;
-  font-weight: 600;
-  color: var(--text);
-}
-.cat-desc {
-  display: block;
-  font-size: 0.78em;
-  color: var(--text-muted);
-  margin-top: 4px;
-  line-height: 1.4;
-}
-
-.link-btn {
-  background: none;
-  border: none;
-  color: var(--blue);
-  cursor: pointer;
-  font-size: 0.85em;
-  font-weight: 600;
-  text-decoration: underline;
-  padding: 4px;
-  font-family: inherit;
-}
-.link-btn:hover {
-  color: var(--green);
-}
-
-.btn {
-  padding: 10px 24px;
-  border: none;
-  border-radius: 8px;
-  cursor: pointer;
-  font-size: 0.9em;
-  font-weight: 600;
-  font-family: inherit;
-  transition: all 0.2s;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-}
-.btn-primary {
-  background: linear-gradient(135deg, var(--green) 0%, #059669 100%);
-  color: #fff;
-  box-shadow: 0 4px 12px rgba(16, 185, 129, 0.2);
-}
-.btn-primary:hover {
-  background: linear-gradient(135deg, #10b981 0%, #047857 100%);
-  transform: translateY(-1px);
-  box-shadow: 0 6px 16px rgba(16, 185, 129, 0.3);
-}
-.btn-primary:disabled {
-  opacity: .5;
-  cursor: not-allowed;
-  transform: none;
-  box-shadow: none;
-}
-
-#status-bar {
-  background: var(--surf);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 16px 20px;
-  margin: 20px 0;
-  font-size: 0.9em;
-  box-shadow: var(--shadow);
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  color: var(--text);
-}
-.spinner {
-  display: inline-block;
-  width: 16px;
-  height: 16px;
-  border: 2px solid var(--border);
-  border-top-color: var(--blue);
-  border-radius: 50%;
-  animation: spin .7s linear infinite;
-  vertical-align: middle;
-  margin-right: 8px;
-}
-@keyframes spin { to { transform: rotate(360deg); } }
-
-.score-row {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 16px;
-  margin-bottom: 24px;
-}
-@media (max-width: 768px) {
-  .score-row { grid-template-columns: 1fr 1fr; }
-}
-.scard {
-  background: var(--surf);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 20px;
-  text-align: center;
-  box-shadow: var(--shadow);
-  transition: transform 0.2s;
-}
-.scard:hover {
-  transform: translateY(-2px);
-}
-.scard .num {
-  font-family: var(--font-title);
-  font-size: 2.2em;
-  font-weight: 800;
-  line-height: 1.1;
-}
-.scard .lbl {
-  color: var(--text-muted);
-  font-size: 0.82em;
-  margin-top: 6px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-}
-
-.red { color: var(--red); }
-.green { color: var(--green); }
-.blue { color: var(--blue); }
-.yellow { color: var(--yellow); }
-
-.cat-block {
-  background: var(--surf);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  margin-bottom: 16px;
-  overflow: hidden;
-  box-shadow: var(--shadow);
-}
-.cat-hdr {
-  padding: 16px 20px;
-  border-bottom: 1px solid var(--border);
-  background: var(--surf-alt);
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.cat-hdr h3 {
-  font-family: var(--font-title);
-  font-size: 1.05em;
-  font-weight: 700;
-  color: var(--text);
-}
-.badge {
-  padding: 4px 12px;
-  border-radius: 20px;
-  font-size: 0.78em;
-  font-weight: 700;
-}
-.bv {
-  background: rgba(239, 68, 68, 0.08);
-  color: var(--red);
-  border: 1px solid rgba(239, 68, 68, 0.3);
-}
-.bs {
-  background: rgba(16, 185, 129, 0.08);
-  color: var(--green);
-  border: 1px solid rgba(16, 185, 129, 0.3);
-}
-.sev-CRITICAL { background: rgba(239, 68, 68, 0.15); color: var(--red); border: 1px solid var(--red); }
-.sev-HIGH { background: rgba(244, 63, 94, 0.15); color: var(--red); border: 1px solid var(--red); }
-.sev-MEDIUM { background: rgba(245, 158, 11, 0.15); color: var(--yellow); border: 1px solid var(--yellow); }
-.sev-LOW { background: rgba(99, 102, 241, 0.15); color: var(--blue); border: 1px solid var(--blue); }
-
-table { width: 100%; border-collapse: collapse; }
-th {
-  background: var(--surf-alt);
-  padding: 12px 16px;
-  text-align: left;
-  font-size: 0.75em;
-  color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  border-bottom: 1px solid var(--border);
-}
-td {
-  padding: 12px 16px;
-  border-top: 1px solid var(--border);
-  font-size: 0.88em;
-  word-break: break-word;
-}
-code {
-  background: var(--surf-alt);
-  padding: 3px 6px;
-  border-radius: 4px;
-  font-size: 0.85em;
-  font-family: 'Fira Code', Consolas, monospace;
-}
-.vY { color: var(--red); font-weight: 700; white-space: nowrap; }
-.vN { color: var(--green); white-space: nowrap; }
-
-.cve-panel {
-  padding: 20px;
-  border-top: 1px solid var(--border);
-  background: var(--surf-alt);
-}
-.cve-panel h4 {
-  color: var(--text-muted);
-  font-size: 0.78em;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  margin-bottom: 12px;
-  font-weight: 700;
-}
-.cve-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 14px;
-  align-items: center;
-}
-.cve-badge {
-  background: var(--surf);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 4px 10px;
-  font-size: 0.8em;
-  font-family: 'Fira Code', monospace;
-  color: var(--blue);
-  text-decoration: none;
-  transition: all 0.2s;
-}
-.cve-badge:hover {
-  border-color: var(--blue);
-  background: var(--accent-dim);
-}
-.owasp-link {
-  font-size: 0.82em;
-  color: var(--text-muted);
-  text-decoration: none;
-  margin-left: auto;
-  font-weight: 500;
-}
-.owasp-link:hover { color: var(--blue); }
-.vuln-desc {
-  font-size: 0.88em;
-  color: var(--text-muted);
-  margin-bottom: 14px;
-  line-height: 1.6;
-}
-.fixes ol { padding-left: 20px; }
-.fixes li {
-  font-size: 0.88em;
-  color: var(--text);
-  line-height: 1.65;
-  padding: 3px 0;
-}
-
-.export-bar {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  background: var(--surf);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 16px 20px;
-  margin-top: 20px;
-  flex-wrap: wrap;
-  box-shadow: var(--shadow);
-}
-.btn-save {
-  padding: 8px 16px;
-  border: 1px solid;
-  border-radius: 8px;
-  font-size: 0.85em;
-  font-weight: 600;
-  cursor: pointer;
-  font-family: inherit;
-  transition: all 0.2s;
-}
-.btn-save-brief {
-  background: rgba(16, 185, 129, 0.08);
-  color: var(--green);
-  border-color: rgba(16, 185, 129, 0.3);
-}
-.btn-save-brief:hover {
-  background: rgba(16, 185, 129, 0.15);
-  border-color: var(--green);
-}
-.btn-save-detail {
-  background: rgba(99, 102, 241, 0.08);
-  color: var(--blue);
-  border-color: rgba(99, 102, 241, 0.3);
-}
-.btn-save-detail:hover {
-  background: rgba(99, 102, 241, 0.15);
-  border-color: var(--blue);
-}
-
-.presets {
-  display: flex;
-  gap: 10px;
-  flex-wrap: wrap;
-  margin-bottom: 16px;
-  align-items: center;
-}
-.preset {
-  background: var(--surf-alt);
-  border: 1px solid var(--border);
-  color: var(--text);
-  border-radius: 20px;
-  padding: 6px 16px;
-  cursor: pointer;
-  font-size: 0.82em;
-  font-weight: 500;
-  transition: all 0.2s;
-  font-family: inherit;
-}
-.preset:hover {
-  border-color: var(--blue);
-  color: var(--blue);
-  background: var(--surf);
-}
-
-.api-type-btn {
-  background: var(--surf-alt);
-  border: 1px solid var(--border);
-  color: var(--text-muted);
-  border-radius: 8px;
-  padding: 8px 20px;
-  cursor: pointer;
-  font-size: 0.85em;
-  font-weight: 600;
-  transition: all 0.2s;
-  font-family: inherit;
-}
-.api-type-btn:hover { color: var(--text); }
-.api-type-btn.active {
-  background: var(--accent-dim);
-  border-color: var(--blue);
-  color: var(--blue);
-}
-
-#help-overlay {
-  position: fixed;
-  inset: 0;
-  background: rgba(0,0,0,.5);
-  backdrop-filter: blur(4px);
-  z-index: 998;
-  display: none;
-  cursor: pointer;
-}
-#help-overlay.open { display: block; }
-#help-panel {
-  position: fixed;
-  top: 0;
-  right: -460px;
-  width: 440px;
-  max-width: 96vw;
-  height: 100vh;
-  background: var(--surf);
-  border-left: 1px solid var(--border);
-  z-index: 999;
-  overflow: hidden;
-  transition: right .28s cubic-bezier(.4,0,.2,1);
-  display: flex;
-  flex-direction: column;
-  box-shadow: -8px 0 32px rgba(0,0,0,0.2);
-}
-#help-panel.open { right: 0; }
-.hp-hdr {
-  padding: 20px 24px;
-  border-bottom: 1px solid var(--border);
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  position: sticky;
-  top: 0;
-  background: var(--surf);
-  z-index: 1;
-  flex-shrink: 0;
-}
-.hp-hdr h2 {
-  flex: 1;
-  font-family: var(--font-title);
-  font-size: 1.15em;
-  color: var(--text);
-  font-weight: 700;
-}
-.hp-hdr-icon { font-size: 1.4em; }
-.hp-close {
-  background: none;
-  border: none;
-  color: var(--text-muted);
-  cursor: pointer;
-  font-size: 1.2em;
-  padding: 6px 10px;
-  border-radius: 6px;
-  transition: all 0.2s;
-}
-.hp-close:hover { color: var(--text); background: var(--surf-alt); }
-.hp-search {
-  padding: 16px 24px;
-  border-bottom: 1px solid var(--border);
-  flex-shrink: 0;
-}
-.hp-search input {
-  width: 100%;
-  background: var(--surf-alt);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  color: var(--text);
-  padding: 10px 14px;
-  font-size: 0.9em;
-  font-family: inherit;
-  transition: all 0.2s;
-}
-.hp-search input:focus { outline: none; border-color: var(--blue); }
-.hp-body { padding: 20px 24px; flex: 1; overflow-y: auto; }
-.faq-section {
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  margin-bottom: 10px;
-  overflow: hidden;
-  transition: all 0.2s;
-  background: var(--surf-alt);
-}
-.faq-section:hover { border-color: var(--border-glow); }
-.faq-q {
-  width: 100%;
-  background: none;
-  border: none;
-  padding: 14px 18px;
-  text-align: left;
-  cursor: pointer;
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px;
-  color: var(--text);
-  font-size: 0.92em;
-  font-weight: 600;
-  font-family: inherit;
-  line-height: 1.4;
-  transition: all 0.2s;
-}
-.faq-q:hover { background: rgba(255,255,255,.02); }
-.faq-q.open { color: var(--blue); }
-.faq-icon {
-  color: var(--text-muted);
-  font-size: 0.8em;
-  flex-shrink: 0;
-  margin-top: 4px;
-  transition: transform .2s ease;
-}
-.faq-q.open .faq-icon { transform: rotate(180deg); color: var(--blue); }
-.faq-a {
-  display: none;
-  padding: 0 18px 16px;
-  font-size: 0.88em;
-  color: var(--text-muted);
-  line-height: 1.65;
-  border-top: 1px solid var(--border);
-  background: var(--surf);
-}
-.faq-a.open { display: block; }
-.faq-a p { margin-bottom: 8px; }
-.faq-a p:last-child { margin-bottom: 0; }
-.faq-step {
-  background: var(--surf-alt);
-  border-radius: 6px;
-  padding: 8px 12px;
-  margin: 8px 0;
-  font-family: monospace;
-  font-size: 0.85em;
-  color: var(--text);
-  border-left: 3px solid var(--blue);
-}
-.faq-tag {
-  display: inline-block;
-  background: var(--surf-alt);
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  padding: 2px 6px;
-  font-family: monospace;
-  font-size: 0.82em;
-  color: var(--blue);
-  margin: 0 2px;
-}
-.faq-warn {
-  background: rgba(245, 158, 11, 0.08);
-  border-left: 3px solid var(--yellow);
-  border-radius: 6px;
-  padding: 8px 12px;
-  margin: 8px 0;
-  font-size: 0.85em;
-  color: var(--yellow);
-}
-.faq-tip {
-  background: rgba(16, 185, 129, 0.08);
-  border-left: 3px solid var(--green);
-  border-radius: 6px;
-  padding: 8px 12px;
-  margin: 8px 0;
-  font-size: 0.85em;
-  color: var(--green);
-}
-.faq-divider {
-  font-family: var(--font-title);
-  font-size: 0.78em;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: .08em;
-  color: var(--text-muted);
-  margin: 20px 0 10px;
-  padding-bottom: 6px;
-  border-bottom: 1px solid var(--border);
-}
-
-#capture-status-box {
-  display: none;
-  border-radius: 8px;
-  padding: 16px;
-  margin: 12px 0;
-  border: 2px solid rgba(16, 185, 129, 0.4);
-  background: rgba(16, 185, 129, 0.05);
-  animation: capPulse 1.8s ease-in-out infinite;
-}
-#capture-status-box.error {
-  border-color: rgba(239, 68, 68, 0.4);
-  background: rgba(239, 68, 68, 0.05);
-  animation: none;
-}
-#capture-status-box.done {
-  border-color: rgba(16, 185, 129, 0.4);
-  background: rgba(16, 185, 129, 0.05);
-  animation: none;
-}
-@keyframes capPulse {
-  0%, 100% { border-color: rgba(16, 185, 129, 0.3); box-shadow: none; }
-  50% { border-color: rgba(16, 185, 129, 0.8); box-shadow: 0 0 12px rgba(16, 185, 129, 0.15); }
-}
-#capture-status-main { font-size: 1.05em; font-weight: 700; color: var(--green); }
-#capture-status-box.error #capture-status-main { color: var(--red); }
-#capture-status-box.done #capture-status-main { color: var(--green); }
-#capture-status-detail { font-size: 0.83em; color: var(--text-muted); margin-top: 6px; line-height: 1.5; }
-#capture-login-steps {
-  font-size: 0.8em;
-  font-family: monospace;
-  color: var(--text-muted);
-  margin-top: 8px;
-  max-height: 100px;
-  overflow-y: auto;
-  background: var(--surf-alt);
-  border-radius: 6px;
-  padding: 8px 12px;
-  border: 1px solid var(--border);
-  display: none;
-}
-#btn-stop-capture {
-  margin-top: 10px;
-  background: rgba(239, 68, 68, 0.1);
-  border: 1px solid rgba(239, 68, 68, 0.4);
-  color: var(--red);
-  border-radius: 6px;
-  padding: 8px 16px;
-  font-size: 0.85em;
-  cursor: pointer;
-  font-family: inherit;
-  display: none;
-  transition: all 0.2s;
-}
-#btn-stop-capture:hover { background: rgba(239, 68, 68, 0.2); }
-
-.capture-locked input:not(#cap-username):not(#cap-password):not(#cap-auth-ep):not(#cap-token-field),
-.capture-locked textarea,
-.capture-locked .btn-disc:not(#btn-stop-capture),
-.capture-locked .preset,
-.capture-locked .api-type-btn,
-.capture-locked label[style*="cursor:pointer"] {
-  pointer-events: none; opacity: .45;
-}
-
-.step-pane { display: none; }
-.step-pane.active { display: block; }
-.wizard-bar {
-  display: flex;
-  align-items: center;
-  margin-bottom: 30px;
-  background: var(--surf);
-  border: 1px solid var(--border);
-  padding: 16px 20px;
-  border-radius: var(--radius);
-  box-shadow: var(--shadow);
-  overflow-x: auto;
-}
-.ws {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  cursor: pointer;
-  transition: all 0.2s;
-  flex-shrink: 0;
-}
-.ws:hover { opacity: .8; }
-.ws-circle {
-  width: 32px;
-  height: 32px;
-  border-radius: 50%;
-  border: 2px solid var(--border);
-  color: var(--text-muted);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 0.85em;
-  font-weight: 700;
-  flex-shrink: 0;
-  transition: all 0.2s;
-  background: var(--surf-alt);
-}
-.ws-lbl {
-  font-size: 0.85em;
-  color: var(--text-muted);
-  white-space: nowrap;
-  font-weight: 600;
-  transition: all 0.2s;
-}
-.ws-line {
-  flex: 1;
-  height: 2px;
-  background: var(--border);
-  margin: 0 16px;
-  min-width: 24px;
-  transition: background 0.3s;
-}
-.ws.active .ws-circle {
-  border-color: var(--blue);
-  color: #fff;
-  background: var(--blue);
-  box-shadow: 0 0 10px rgba(99, 102, 241, 0.4);
-}
-.ws.active .ws-lbl { color: var(--text); font-weight: 700; }
-.ws.done .ws-circle { border-color: var(--green); background: var(--green); color: #fff; }
-.ws.done .ws-lbl { color: var(--green); }
-.ws.reachable .ws-circle { border-color: var(--blue); color: var(--blue); }
-.ws.reachable .ws-lbl { color: var(--blue); }
-.ws.reachable:hover .ws-circle { background: rgba(99, 102, 241, 0.15); }
-.ws-line.done { background: var(--green); }
-
-.step-nav { display: flex; align-items: center; gap: 12px; margin-top: 24px; }
-.btn-next {
-  background: linear-gradient(135deg, var(--blue) 0%, #4f46e5 100%);
-  color: #fff;
-  border: none;
-  border-radius: 8px;
-  padding: 10px 24px;
-  font-size: 0.9em;
-  font-weight: 600;
-  cursor: pointer;
-  font-family: inherit;
-  transition: all 0.2s;
-  box-shadow: 0 4px 12px rgba(99, 102, 241, 0.2);
-}
-.btn-next:hover {
-  background: linear-gradient(135deg, #818cf8 0%, #4338ca 100%);
-  transform: translateY(-1px);
-  box-shadow: 0 6px 16px rgba(99, 102, 241, 0.3);
-}
-.btn-back {
-  background: none;
-  border: 1px solid var(--border);
-  color: var(--text-muted);
-  border-radius: 8px;
-  padding: 10px 20px;
-  font-size: 0.9em;
-  font-weight: 600;
-  cursor: pointer;
-  font-family: inherit;
-  transition: all 0.2s;
-}
-.btn-back:hover { border-color: var(--blue); color: var(--blue); background: var(--surf-alt); }
-#help-btn {
-  background: var(--accent-dim);
-  border: 1px solid var(--border);
-  color: var(--blue);
-  border-radius: 50%;
-  width: 32px;
-  height: 32px;
-  cursor: pointer;
-  font-size: 0.95em;
-  font-weight: 700;
-  font-family: inherit;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  transition: all 0.2s;
-}
-#help-btn:hover { border-color: var(--blue); background: rgba(99, 102, 241, 0.15); transform: translateY(-1px); }
-
-.info-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 16px;
-  height: 16px;
-  background: var(--surf-alt);
-  border: 1px solid var(--border);
-  border-radius: 50%;
-  font-size: .75em;
-  color: var(--text-muted);
-  cursor: pointer;
-  margin-left: 6px;
-  vertical-align: middle;
-  flex-shrink: 0;
-  transition: all 0.2s;
-}
-.info-icon:hover { border-color: var(--blue); color: var(--blue); }
-.card-num {
-  display: inline-block;
-  background: var(--accent-dim);
-  color: var(--blue);
-  border-radius: 4px;
-  font-size: .75em;
-  font-weight: 700;
-  padding: 2px 8px;
-  margin-right: 8px;
-  vertical-align: middle;
-}
-.prescan-ok { color: var(--green); font-weight: 600; }
-.prescan-warn { color: var(--yellow); font-weight: 600; }
-.prescan-err { color: var(--red); font-weight: 600; }
-
-.compliance-row { font-size: 0.8em; color: var(--text-muted); margin-top: 8px; line-height: 1.7; }
-.comp-chip {
-  display: inline-block;
-  background: var(--accent-dim);
-  color: var(--blue);
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  padding: 2px 8px;
-  margin-right: 6px;
-  font-size: .88em;
-}
-.evidence-block { margin-top: 10px; }
-.evidence-block summary { font-size: 0.85em; color: var(--blue); cursor: pointer; user-select: none; font-weight: 600; }
-.evidence-pre {
-  background: var(--surf-alt);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 12px;
-  margin-top: 8px;
-  font-family: 'Fira Code', monospace;
-  font-size: 0.82em;
-  white-space: pre-wrap;
-  color: var(--text);
-  word-break: break-all;
-  overflow-x: auto;
-}
-.fp-row { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
-.fp-btn {
-  padding: 4px 10px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  font-size: 0.8em;
-  cursor: pointer;
-  background: var(--surf-alt);
-  color: var(--text-muted);
-  font-family: inherit;
-  transition: all 0.2s;
-}
-.fp-btn:hover { border-color: var(--blue); color: var(--blue); }
-.fp-btn.active { background: var(--accent-dim); border-color: var(--blue); color: var(--blue); }
-.reg-badge {
-  display: inline-block;
-  border: 1px solid;
-  border-radius: 4px;
-  padding: 2px 8px;
-  font-size: 0.75em;
-  font-weight: 700;
-  margin-left: 8px;
-  vertical-align: middle;
-}
-.result-fp { opacity: .55; }
-.history-block {
-  background: var(--surf);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 16px 20px;
-  margin-bottom: 12px;
-  box-shadow: var(--shadow);
-}
-.history-hdr { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
-.settings-card {
-  background: var(--surf-alt);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 16px 20px;
-  margin-bottom: 18px;
-}
-.settings-card h3 {
-  font-size: 0.8em;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: .08em;
-  color: var(--text-muted);
-  margin-bottom: 12px;
-}
-
-/* Theme float toggle button in header */
-.theme-toggle-btn {
-  margin-left: auto;
-  background: var(--surf-alt);
-  border: 1px solid var(--border);
-  color: var(--text);
-  border-radius: 99px;
-  height: 32px;
-  padding: 0 16px;
-  cursor: pointer;
-  font-size: 0.85em;
-  font-weight: 600;
-  font-family: inherit;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
-  box-shadow: 0 1px 2px rgba(0,0,0,0.05);
-}
-.theme-toggle-btn:hover {
-  border-color: var(--blue);
-  background: var(--accent-dim);
-  color: var(--blue);
-  transform: translateY(-1px);
-  box-shadow: 0 4px 12px rgba(99, 102, 241, 0.12);
-}
-.theme-toggle-btn:active {
-  transform: translateY(0);
-}
-
-/* CSS overrides for hardcoded inline styles */
-.sub[style*="color:#3fb950"] {
-  color: var(--green) !important;
-}
-.card > div[style*="dashed"] {
-  border: 1px dashed var(--border) !important;
-}
-div[style*="dashed"] div[style*="color:#8b949e"] {
-  color: var(--text-muted) !important;
-}
-#capture-auth-details > div {
-  background: var(--surf-alt) !important;
-  border-color: var(--border) !important;
-}
-#capture-auth-details input {
-  background: var(--surf) !important;
-  border-color: var(--border) !important;
-  color: var(--text) !important;
-}
-.settings-card input {
-  background: var(--surf-alt) !important;
-  border-color: var(--border) !important;
-  color: var(--text) !important;
-}
-
-/* SVG dynamic gradient & shape fills */
-#spr stop:first-child { stop-color: var(--green) !important; }
-#spr stop:last-child { stop-color: var(--blue) !important; }
-#swv stop { stop-color: var(--green) !important; }
-svg path[stroke="#dde3ec"] { stroke: var(--text) !important; }
-svg circle[fill="#00d4ff"] { fill: var(--green) !important; }
-svg circle[fill="#7c3aed"] { fill: var(--blue) !important; }
-</style>
-</style>
-</head>
-<body>
-<div id="help-overlay"></div>
-<div id="help-panel">
-  <div class="hp-hdr">
-    <span class="hp-hdr-icon">❓</span>
-    <h2>Help &amp; FAQ</h2>
-    <button class="hp-close" id="help-close">&#10005;</button>
-  </div>
-  <div class="hp-search">
-    <input type="text" id="faq-search" placeholder="Search questions…">
-  </div>
-  <div class="hp-body" id="faq-body">
-
-    <div class="faq-divider">Getting Started</div>
-
-    <div class="faq-section" data-keywords="credentials json login auth body browser devtools network">
-      <button class="faq-q" id="fq-1">How do I find the login credentials (JSON) in my browser? <span class="faq-icon">&#9660;</span></button>
-      <div class="faq-a" id="fa-1">
-        <p>You need to capture what the app sends when you log in:</p>
-        <div class="faq-step">1. Open your web app in Chrome / Edge / Firefox</div>
-        <div class="faq-step">2. Press <b>F12</b> to open Developer Tools</div>
-        <div class="faq-step">3. Click the <b>Network</b> tab</div>
-        <div class="faq-step">4. Log in to the app normally</div>
-        <div class="faq-step">5. Find the request called <b>login</b>, <b>token</b>, or <b>auth</b></div>
-        <div class="faq-step">6. Click it → open the <b>Payload</b> or <b>Request Body</b> tab</div>
-        <div class="faq-step">7. You will see JSON like:<br><span class="faq-tag">{"username":"alice","password":"alice123"}</span></div>
-        <div class="faq-tip">Copy that JSON exactly into the <b>Auth Body (JSON)</b> field and set the <b>Auth Endpoint</b> to the path (e.g. /auth/login).</div>
-      </div>
-    </div>
-
-    <div class="faq-section" data-keywords="token bearer jwt get copy response">
-      <button class="faq-q" id="fq-2">How do I get a Bearer token from my browser? <span class="faq-icon">&#9660;</span></button>
-      <div class="faq-a" id="fa-2">
-        <p>After logging in, the API responds with a token:</p>
-        <div class="faq-step">1. Open DevTools → Network tab → log in</div>
-        <div class="faq-step">2. Click the login request → open <b>Response</b> tab</div>
-        <div class="faq-step">3. Look for a field called <b>access_token</b>, <b>token</b>, or <b>jwt</b></div>
-        <div class="faq-step">4. Copy the value — it starts with <span class="faq-tag">eyJ</span></div>
-        <div class="faq-step">5. Switch to <b>Bearer Token</b> auth mode and paste it</div>
-        <div class="faq-warn">Tokens expire. If you get 401 errors, get a fresh token.</div>
-      </div>
-    </div>
-
-    <div class="faq-section" data-keywords="auth endpoint login path url where">
-      <button class="faq-q" id="fq-3">How do I find the auth endpoint? <span class="faq-icon">&#9660;</span></button>
-      <div class="faq-a" id="fa-3">
-        <p>Common patterns for the login endpoint:</p>
-        <div class="faq-step">/auth/login &nbsp; /login &nbsp; /api/token</div>
-        <div class="faq-step">/users/login &nbsp; /auth/token &nbsp; /signin</div>
-        <p>To find the exact path: DevTools → Network → log in → right-click the request → Copy → Copy URL. Or use <b>Discover APIs</b> to auto-detect it.</p>
-        <div class="faq-tip">For the lab APIs, the endpoint is <span class="faq-tag">/auth/login</span> — this is already the default.</div>
-      </div>
-    </div>
-
-    <div class="faq-divider">Auth Modes</div>
-
-    <div class="faq-section" data-keywords="auth mode login flow bearer api key query param basic which choose">
-      <button class="faq-q" id="fq-4">Which auth mode should I choose? <span class="faq-icon">&#9660;</span></button>
-      <div class="faq-a" id="fa-4">
-        <p><b>Login Flow</b> — you have a username and password. The scanner logs in first, then uses the token it gets. Best choice if you have credentials.</p>
-        <p><b>Bearer Token</b> — you already have a JWT / token. Paste it directly. Use when you grabbed the token from DevTools.</p>
-        <p><b>API Key Header</b> — the API uses a custom header like <span class="faq-tag">X-API-Key: abc123</span>. Enter the header name and value.</p>
-        <p><b>Query Param</b> — the key is in the URL: <span class="faq-tag">?key=abc123</span>. Used by Google, OpenWeather, etc.</p>
-        <p><b>HTTP Basic Auth</b> — legacy APIs that use username:password as a base64 header. Enter username and password separately.</p>
-        <p><b>None</b> — public APIs with no authentication. Only unauthenticated tests will run.</p>
-        <div class="faq-tip">For Google Gemini: use <b>Query Param</b> mode, param name = <span class="faq-tag">key</span>.</div>
-      </div>
-    </div>
-
-    <div class="faq-divider">Running Scans</div>
-
-    <div class="faq-section" data-keywords="discover schema api find detect crawl js javascript">
-      <button class="faq-q" id="fq-5">How does Discover APIs work? <span class="faq-icon">&#9660;</span></button>
-      <div class="faq-a" id="fa-5">
-        <p>Click <b>Discover APIs</b> after entering the target URL. The scanner tries three strategies:</p>
-        <div class="faq-step"><b>1. OpenAPI / Swagger docs</b> — checks /openapi.json, /swagger.json, /api-docs, etc.</div>
-        <div class="faq-step"><b>2. JavaScript analysis</b> — fetches the page HTML, finds linked .js files, scans them for fetch() / axios / XHR calls</div>
-        <div class="faq-step"><b>3. Path probing</b> — tries /api, /api/v1, /api/v2, /graphql, /rest, and 10+ common paths</div>
-        <p>Found endpoints are shown below the button and automatically fill the BOLA Path, Update Path, and Protected Path fields.</p>
-        <div class="faq-warn">For lab APIs, enter the Docker name like <span class="faq-tag">http://vulnerable-api:8000</span>, not localhost.</div>
-      </div>
-    </div>
-
-    <div class="faq-section" data-keywords="tests skipped skip why auth dependent">
-      <button class="faq-q" id="fq-6">Why are some tests being skipped? <span class="faq-icon">&#9660;</span></button>
-      <div class="faq-a" id="fa-6">
-        <p>Tests marked <b>auth-dependent</b> — BOLA, Mass Assignment, and Function Level Auth — need a valid token to run.</p>
-        <p>They are skipped when:</p>
-        <div class="faq-step">&#x2022; You chose <b>None</b> auth mode</div>
-        <div class="faq-step">&#x2022; Your credentials were rejected (401 from the login endpoint)</div>
-        <div class="faq-step">&#x2022; The login endpoint path is wrong</div>
-        <p>Check the <b>Pre-Scan Validation</b> section at the top of the results for the exact reason.</p>
-      </div>
-    </div>
-
-    <div class="faq-section" data-keywords="bola path template id what">
-      <button class="faq-q" id="fq-7">What is the BOLA Path / {id} template? <span class="faq-icon">&#9660;</span></button>
-      <div class="faq-a" id="fa-7">
-        <p>BOLA (Broken Object Level Authorization) tests whether you can access another user's resource.</p>
-        <p>The <b>BOLA Path</b> field takes a path template with <span class="faq-tag">{id}</span> as a placeholder:</p>
-        <div class="faq-step">/users/{id} &nbsp; → &nbsp; scanner tries /users/1, /users/2, /users/3…</div>
-        <div class="faq-step">/orders/{id} &nbsp; → &nbsp; tries order IDs belonging to other users</div>
-        <p>A secure API returns <b>403 Forbidden</b> when you access another user's resource. A vulnerable API returns 200 with the data.</p>
-      </div>
-    </div>
-
-    <div class="faq-divider">Understanding Results</div>
-
-    <div class="faq-section" data-keywords="score result pass fail percentage mean">
-      <button class="faq-q" id="fq-8">What does the security score mean? <span class="faq-icon">&#9660;</span></button>
-      <div class="faq-a" id="fa-8">
-        <p>Score = (Secure tests ÷ Total tests) × 100%</p>
-        <div class="faq-step">100% — All tested categories are secure &#x2705;</div>
-        <div class="faq-step">0% — Every tested category is vulnerable &#x274C;</div>
-        <p><b>SECURE (green)</b> = The API correctly blocked the attack<br>
-           <b>VULNERABLE (red)</b> = The API has this flaw — it needs to be fixed</p>
-        <div class="faq-warn">A score below 100% means there are real security issues. Each red result is a vulnerability an attacker could exploit.</div>
-      </div>
-    </div>
-
-    <div class="faq-section" data-keywords="bola what is broken object level authorization">
-      <button class="faq-q" id="fq-9">What is BOLA? <span class="faq-icon">&#9660;</span></button>
-      <div class="faq-a" id="fa-9">
-        <p><b>Broken Object Level Authorization</b> — the #1 API vulnerability (OWASP 2023).</p>
-        <p>Example: You are logged in as User 1. Can you do <span class="faq-tag">GET /users/2</span> and see User 2's data? You should get 403. If you get 200, the API is vulnerable.</p>
-        <p>The scanner logs in as a real user, then requests another user's resource using their token. A 200 response means BOLA is present.</p>
-      </div>
-    </div>
-
-    <div class="faq-section" data-keywords="mass assignment role admin what is">
-      <button class="faq-q" id="fq-10">What is mass assignment? <span class="faq-icon">&#9660;</span></button>
-      <div class="faq-a" id="fa-10">
-        <p>When an API accepts more fields in a request than it should, allowing an attacker to overwrite protected properties.</p>
-        <div class="faq-step">Scanner sends: PUT /users/1 {"role":"admin","balance":999999}</div>
-        <p>A secure API ignores unknown fields (allowlist validation). A vulnerable API writes them to the database, making the attacker an admin.</p>
-      </div>
-    </div>
-
-    <div class="faq-section" data-keywords="beyond owasp extra verb tampering traversal injection redirect">
-      <button class="faq-q" id="fq-11">What are the Beyond OWASP tests? <span class="faq-icon">&#9660;</span></button>
-      <div class="faq-a" id="fa-11">
-        <p>These are common vulnerabilities outside the OWASP API Top 10 but still important:</p>
-        <div class="faq-step"><b>Verb Tampering</b> — tries DELETE/TRACE on GET-only endpoints. Expect 405.</div>
-        <div class="faq-step"><b>Path Traversal</b> — tries /../../../etc/passwd and encoded variants. Expect 404.</div>
-        <div class="faq-step"><b>SQL Injection</b> — sends SQL chars in URL params. Looks for SQL error keywords in 500 responses.</div>
-        <div class="faq-step"><b>Open Redirect</b> — tests ?redirect= and ?url= params for external 3xx redirects.</div>
-      </div>
-    </div>
-
-    <div class="faq-divider">Reports &amp; Export</div>
-
-    <div class="faq-section" data-keywords="report save export download brief detailed">
-      <button class="faq-q" id="fq-12">How do I save a scan report? <span class="faq-icon">&#9660;</span></button>
-      <div class="faq-a" id="fa-12">
-        <p>After the scan completes, scroll to the bottom of the results and click:</p>
-        <div class="faq-step"><b>Save Brief Report</b> — summary table with pass/fail per test</div>
-        <div class="faq-step"><b>Save Detailed Report</b> — includes CVE IDs, OWASP links, fix guidance</div>
-        <p>Reports are saved to the monitoring service at <span class="faq-tag">/reports</span> and appear in the <b>Monitor Dashboard → Reports</b> tab.</p>
-      </div>
-    </div>
-
-    <div class="faq-section" data-keywords="google gemini api key external real">
-      <button class="faq-q" id="fq-13">How do I scan the Google Gemini API? <span class="faq-icon">&#9660;</span></button>
-      <div class="faq-a" id="fa-13">
-        <p>Click the <b>Google Gemini API</b> preset — it fills in everything automatically.</p>
-        <div class="faq-step">1. Go to <b>aistudio.google.com/app/apikey</b> and create a free key</div>
-        <div class="faq-step">2. Paste your key into the <b>API Key Value</b> field</div>
-        <div class="faq-step">3. Click <b>Run Scan</b></div>
-        <p>The scanner uses Query Param auth (<span class="faq-tag">?key=…</span>). Auth-dependent tests (BOLA, mass assignment) are skipped since Gemini is a public API.</p>
-      </div>
-    </div>
-
-    <div class="faq-section" data-keywords="lab docker vulnerable hardened localhost">
-      <button class="faq-q" id="fq-14">How do I scan the lab APIs? <span class="faq-icon">&#9660;</span></button>
-      <div class="faq-a" id="fa-14">
-        <p>Use the quick preset buttons at the top of the page. They fill all fields automatically:</p>
-        <div class="faq-step"><b>Vulnerable API (lab)</b> — tests the intentionally broken API at port 8000</div>
-        <div class="faq-step"><b>Hardened API (lab)</b> — tests the secured API at port 8001</div>
-        <div class="faq-warn">Use Docker container names (e.g. <span class="faq-tag">http://vulnerable-api:8000</span>), not localhost — scans run inside the container network.</div>
-        <div class="faq-tip">Compare both scores side-by-side to see the impact of each security fix.</div>
-      </div>
-    </div>
-
-  </div>
-</div>
-
-<nav>
-  <span class="logo">MazAPI Scanner</span>
-  <a href="/dashboard">&#128200; Monitor</a>
-  <a href="http://localhost:8000/ui" target="_blank">&#128722; Shop App</a>
-  <a href="http://localhost:8000/docs" target="_blank">&#128196; API Docs</a>
-  <button class="theme-toggle-btn" id="theme-toggle-btn" onclick="toggleTheme()" title="Toggle Theme">☀️ Light</button>
-  <button type="button" id="help-btn" title="Help &amp; FAQ">?</button>
-</nav>
-<div class="wrap">
-  <div style="text-align:center;margin-bottom:16px">
-    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="80" height="80" style="display:inline-block;margin-bottom:12px">
-      <defs>
-        <linearGradient id="spr" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#00d4ff"/><stop offset="100%" stop-color="#7c3aed"/></linearGradient>
-        <linearGradient id="swv" x1="0%" y1="0%" x2="100%" y2="0%"><stop offset="0%" stop-color="#00d4ff" stop-opacity="0"/><stop offset="20%" stop-color="#00d4ff"/><stop offset="80%" stop-color="#00d4ff"/><stop offset="100%" stop-color="#00d4ff" stop-opacity="0"/></linearGradient>
-        <filter id="sgl"><feGaussianBlur stdDeviation="3" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
-        <filter id="ssg"><feGaussianBlur stdDeviation="1.5" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
-      </defs>
-      <polygon points="100,24 161,59 161,129 100,164 39,129 39,59" fill="url(#spr)" fill-opacity="0.14"/>
-      <polygon points="100,24 161,59 161,129 100,164 39,129 39,59" fill="none" stroke="url(#spr)" stroke-width="2.5" filter="url(#sgl)"/>
-      <polygon points="100,44 143,69 143,119 100,144 57,119 57,69" fill="none" stroke="url(#spr)" stroke-width="0.8" opacity="0.22"/>
-      <circle cx="100" cy="44" r="3" fill="#00d4ff" opacity="0.45"/>
-      <circle cx="143" cy="69" r="2.5" fill="#7c3aed" opacity="0.45"/>
-      <circle cx="143" cy="119" r="2.5" fill="#7c3aed" opacity="0.45"/>
-      <circle cx="100" cy="144" r="3" fill="#00d4ff" opacity="0.45"/>
-      <circle cx="57" cy="119" r="2.5" fill="#7c3aed" opacity="0.45"/>
-      <circle cx="57" cy="69" r="2.5" fill="#7c3aed" opacity="0.45"/>
-      <circle cx="68"  cy="65" r="5.5" fill="#00d4ff" opacity="0.9" filter="url(#ssg)"/>
-      <circle cx="100" cy="96" r="5.5" fill="#00d4ff" opacity="0.8" filter="url(#ssg)"/>
-      <circle cx="132" cy="65" r="5.5" fill="#00d4ff" opacity="0.9" filter="url(#ssg)"/>
-      <path d="M68,120 L68,65 L100,96 L132,65 L132,120" fill="none" stroke="#dde3ec" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
-      <path d="M68,120 L68,65 L100,96 L132,65 L132,120" fill="none" stroke="url(#spr)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" opacity="0.4"/>
-      <path d="M70,145 L80,135 L90,152 L100,135 L110,152 L120,135 L130,145" fill="none" stroke="url(#swv)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" filter="url(#ssg)"/>
-      <circle cx="80" cy="135" r="2.5" fill="#00d4ff" opacity="0.9"/>
-      <circle cx="90" cy="152" r="2" fill="#00d4ff" opacity="0.55"/>
-      <circle cx="100" cy="135" r="2.5" fill="#00d4ff" opacity="0.9"/>
-      <circle cx="110" cy="152" r="2" fill="#00d4ff" opacity="0.55"/>
-      <circle cx="120" cy="135" r="2.5" fill="#00d4ff" opacity="0.9"/>
-    </svg>
-    <h1>MazAPI Scanner</h1>
-    <p class="sub">Multi-standard API vulnerability scanner — OWASP API Top 10, MITRE ATT&amp;CK, CWE. Four-step wizard, 15 test categories, no source code needed.</p>
-    <p class="sub" style="color:#3fb950;font-size:.82em;margin-top:6px">&#128274; Runs entirely on your machine. No user data is stored remotely or sent to any MazAPI server. The only requests made are the security tests sent to the target you choose to scan.</p>
-  </div>
-
-  <!-- Wizard step indicator -->
-  <div class="wizard-bar" id="wizard-bar">
-    <div class="ws active" data-step="1" id="ws-1"><div class="ws-circle">1</div><div class="ws-lbl">Target</div></div>
-    <div class="ws-line" id="wl-1"></div>
-    <div class="ws" data-step="2" id="ws-2"><div class="ws-circle">2</div><div class="ws-lbl">Auth</div></div>
-    <div class="ws-line" id="wl-2"></div>
-    <div class="ws" data-step="3" id="ws-3"><div class="ws-circle">3</div><div class="ws-lbl">Endpoints</div></div>
-    <div class="ws-line" id="wl-3"></div>
-    <div class="ws" data-step="4" id="ws-4"><div class="ws-circle">4</div><div class="ws-lbl">Tests &amp; Run</div></div>
-  </div>
-
-  <!-- ── Step 1: Target ─────────────────────────────────── -->
-  <div id="step-1" class="step-pane active">
-    <div class="presets">
-      <span style="font-size:.82em;color:#8b949e">Quick presets:</span>
-      <button type="button" class="preset" id="preset-vulnerable">Vulnerable API (lab)</button>
-      <button type="button" class="preset" id="preset-hardened">Hardened API (lab)</button>
-      <button type="button" class="preset" id="preset-gemini">Google Gemini API</button>
-      <button type="button" class="preset" id="preset-graphql">GraphQL API</button>
-      <button type="button" class="preset" id="preset-external">External REST API</button>
-    </div>
-    <p class="hint" style="margin-bottom:20px">Lab services: use Docker names like <code>http://vulnerable-api:8000</code>. External: enter the full URL. Presets fill everything automatically.</p>
-    <div class="card">
-      <h2>Target URL</h2>
-      <div class="field">
-        <label for="f-target">Base URL *
-          <span class="info-icon" onclick="openHelp('fq-14')" title="Click for help">i</span>
-        </label>
-        <input id="f-target" type="text" placeholder="https://api.example.com  or  http://vulnerable-api:8000">
-        <div class="hint">The root URL of the API — no trailing slash, no path segments.</div>
-      </div>
-      <div style="border:1px dashed #30363d;border-radius:8px;padding:14px 16px;margin-bottom:4px">
-        <div style="font-size:.79em;font-weight:700;color:#8b949e;margin-bottom:10px;text-transform:uppercase;letter-spacing:.06em">&#9889; Auto-fill from real browser session</div>
-        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:10px">
-          <label style="cursor:pointer">
-            <input type="file" id="har-file-input" accept=".har,application/json" style="display:none">
-            <span class="btn-disc" id="btn-har" style="display:inline-block;cursor:pointer">&#128229; Import HAR File</span>
-          </label>
-          <span style="font-size:.77em;color:#8b949e">or</span>
-          <button type="button" class="btn-disc" id="btn-playwright" style="background:rgba(63,185,80,.08);border-color:rgba(63,185,80,.4);color:#3fb950">&#129302; Capture Live Session</button>
-          <button type="button" id="btn-stop-capture">&#9632; Stop</button>
-        </div>
-        <!-- Prominent capture status box -->
-        <div id="capture-status-box">
-          <div style="display:flex;align-items:center;gap:10px">
-            <span class="spinner" id="capture-spinner"></span>
-            <span id="capture-status-main"></span>
-          </div>
-          <div id="capture-status-detail"></div>
-          <div id="capture-login-steps"></div>
-        </div>
-        <!-- Login credentials for authenticated capture -->
-        <details id="capture-auth-details" style="margin-bottom:8px">
-          <summary style="cursor:pointer;font-size:.8em;color:#8b949e;user-select:none;list-style:none;display:flex;align-items:center;gap:6px">
-            <span id="capture-auth-arrow" style="font-size:.75em;transition:transform .2s">&#9654;</span>
-            <span>Provide login credentials (if the site requires login)</span>
-          </summary>
-          <div style="margin-top:10px;padding:12px;background:#0d1117;border-radius:6px;border:1px solid #21262d">
-            <p style="font-size:.78em;color:#8b949e;margin-bottom:10px">
-              If the target requires authentication, fill these in. The headless browser will log in first,
-              then capture the authenticated API calls. Leave blank for public APIs.
-            </p>
-            <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px">
-              <div>
-                <label style="display:block;font-size:.77em;color:#8b949e;margin-bottom:4px">Username / Email</label>
-                <input type="text" id="cap-username" placeholder="alice" style="width:100%;background:#161b22;border:1px solid #30363d;border-radius:5px;color:#c9d1d9;padding:6px 9px;font-size:.85em;font-family:inherit">
-              </div>
-              <div>
-                <label style="display:block;font-size:.77em;color:#8b949e;margin-bottom:4px">Password</label>
-                <input type="password" id="cap-password" placeholder="••••••••" style="width:100%;background:#161b22;border:1px solid #30363d;border-radius:5px;color:#c9d1d9;padding:6px 9px;font-size:.85em;font-family:inherit">
-              </div>
-            </div>
-            <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
-              <div>
-                <label style="display:block;font-size:.77em;color:#8b949e;margin-bottom:4px">Login Endpoint</label>
-                <input type="text" id="cap-auth-ep" value="/auth/login" placeholder="/auth/login" style="width:100%;background:#161b22;border:1px solid #30363d;border-radius:5px;color:#c9d1d9;padding:6px 9px;font-size:.85em;font-family:inherit">
-              </div>
-              <div>
-                <label style="display:block;font-size:.77em;color:#8b949e;margin-bottom:4px">Token Field in Response</label>
-                <input type="text" id="cap-token-field" value="access_token" placeholder="access_token" style="width:100%;background:#161b22;border:1px solid #30363d;border-radius:5px;color:#c9d1d9;padding:6px 9px;font-size:.85em;font-family:inherit">
-              </div>
-            </div>
-          </div>
-        </details>
-        <p class="hint" style="margin-top:8px">
-          <b>Import HAR:</b> DevTools &#8594; Network &#8594; right-click &#8594; <em>Save all as HAR with content</em>.
-          &nbsp;&nbsp;<b>Capture Live:</b> Headless Chromium visits the page in the background (no window opens), logs in if credentials are provided, and intercepts all API calls.
-        </p>
-      </div>
-      <h2 style="margin-top:18px;margin-bottom:8px">API Type</h2>
-      <div style="display:flex;gap:8px;margin-bottom:4px">
-        <button type="button" class="api-type-btn active" id="aptype-rest" data-aptype="rest">REST / JSON</button>
-        <button type="button" class="api-type-btn" id="aptype-graphql" data-aptype="graphql">GraphQL</button>
-      </div>
-    </div>
-    <div class="step-nav">
-      <button class="btn-next" id="btn-next-1">Next: Authentication &#8594;</button>
-    </div>
-  </div>
-
-  <!-- ── Step 2: Authentication ─────────────────────────── -->
-  <div id="step-2" class="step-pane">
-    <div class="card">
-      <h2>Authentication
-        <span class="info-icon" onclick="openHelp('fq-4')" title="Which auth mode should I use?">i</span>
-      </h2>
-      <p class="hint" style="margin-bottom:14px">Choose how the scanner authenticates. Select <b>None</b> to scan public endpoints only.</p>
-    <div class="auth-tabs">
-      <button type="button" class="auth-tab active" data-auth="login">Login Flow</button>
-      <button type="button" class="auth-tab" data-auth="bearer">Bearer Token</button>
-      <button type="button" class="auth-tab" data-auth="apikey">API Key Header</button>
-      <button type="button" class="auth-tab" data-auth="queryparam">Query Param</button>
-      <button type="button" class="auth-tab" data-auth="basicauth">Basic Auth</button>
-      <button type="button" class="auth-tab" data-auth="none">None</button>
-    </div>
-    <div id="auth-login">
-      <div class="row">
-        <div class="field"><label for="f-auth-ep">Auth Endpoint</label><input id="f-auth-ep" value="/auth/login"><span class="hint">POST endpoint that returns a token</span></div>
-        <div class="field"><label for="f-token-field">Token Field</label><input id="f-token-field" value="access_token"><span class="hint">Key in the JSON response</span></div>
-      </div>
-      <div class="field">
-        <label for="f-auth-body">Credentials (JSON)
-          <span class="info-icon" onclick="openHelp('fq-1')" title="How to find credentials in browser">i</span>
-        </label>
-        <textarea id="f-auth-body" rows="2" placeholder='{"username": "alice", "password": "alice123"}'></textarea>
-        <span class="hint">JSON body sent to the auth endpoint. Find it in DevTools → Network → login request → Payload tab.</span>
-      </div>
-    </div>
-    <div id="auth-bearer" style="display:none">
-      <div class="field">
-        <label for="f-direct-token">Bearer Token
-          <span class="info-icon" onclick="openHelp('fq-2')" title="How to get a token from your browser">i</span>
-        </label>
-        <input id="f-direct-token" placeholder="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...">
-        <span class="hint">Paste a JWT from DevTools → Network → login response → access_token field.</span>
-      </div>
-    </div>
-    <div id="auth-apikey" style="display:none">
-      <div class="row">
-        <div class="field"><label for="f-api-key-header">Header Name</label><input id="f-api-key-header" placeholder="X-API-Key"><span class="hint">e.g. X-API-Key, Authorization</span></div>
-        <div class="field"><label for="f-api-key-value">Key Value</label><input id="f-api-key-value" placeholder="sk-..."><span class="hint">Sent as the header value</span></div>
-      </div>
-    </div>
-    <div id="auth-queryparam" style="display:none">
-      <div class="row">
-        <div class="field"><label for="f-qp-name">Parameter Name</label><input id="f-qp-name" value="key" placeholder="key"><span class="hint">e.g. key, api_key, token</span></div>
-        <div class="field"><label for="f-qp-value">Parameter Value</label><input id="f-qp-value" placeholder="AIzaSy..."><span class="hint">Appended to every request as ?name=value</span></div>
-      </div>
-    </div>
-    <div id="auth-basicauth" style="display:none">
-      <div class="row">
-        <div class="field"><label for="f-basic-user">Username</label><input id="f-basic-user" placeholder="admin"><span class="hint">Encoded as Authorization: Basic base64(user:pass)</span></div>
-        <div class="field"><label for="f-basic-pass">Password</label><input id="f-basic-pass" type="password" placeholder="password"></div>
-      </div>
-    </div>
-    <div id="auth-none" style="display:none">
-      <p class="hint" style="padding:8px 0">Only unauthenticated tests run: sensitive paths, CORS, security headers, schema exposure, rate-limit probing, and JWT forgery attempts.</p>
-    </div>
-    <div class="field" style="margin-top:14px">
-      <label for="f-extra-headers">Extra Headers (JSON) <span style="font-weight:400;text-transform:none;letter-spacing:0">— optional</span></label>
-      <textarea id="f-extra-headers" rows="2" placeholder='{"X-Tenant-ID": "acme", "X-Api-Version": "2024-01"}'></textarea>
-      <span class="hint">Sent with every request — use for multi-tenant APIs, versioning headers, or any required custom header.</span>
-    </div>
-    </div><!-- /card -->
-    <div class="step-nav">
-      <button class="btn-back" id="btn-back-2">&#8592; Back</button>
-      <button class="btn-next" id="btn-next-2">Next: Endpoints &#8594;</button>
-    </div>
-  </div><!-- /step-2 -->
-
-  <!-- ── Step 3: Endpoint Configuration ────────────────── -->
-  <div id="step-3" class="step-pane">
-  <div class="card">
-    <h2>Endpoint Configuration
-      <span class="info-icon" onclick="openHelp('fq-5')" title="How does Discover APIs work?">i</span>
-    </h2>
-    <div class="disc-row">
-      <button type="button" class="btn-disc" id="btn-discover">&#128269; Discover APIs</button>
-      <span id="discover-msg" class="hint"></span>
-    </div>
-    <div class="row">
-      <div class="field">
-        <label for="f-bola">BOLA Path Template
-          <span class="info-icon" onclick="openHelp('fq-7')" title="What is the BOLA path?">i</span>
-        </label>
-        <input id="f-bola" value="/users/{id}">
-        <span class="hint">Use <code>{id}</code> as a placeholder — scanner substitutes other users' IDs</span>
-      </div>
-      <div class="field"><label for="f-update">Update Path (mass assignment)</label><input id="f-update" value="/users/1"><span class="hint">PUT endpoint that accepts a user body</span></div>
-    </div>
-    <div class="row">
-      <div class="field"><label for="f-protected">Protected / Admin Path</label><input id="f-protected" value="/admin/users"><span class="hint">Endpoint only admins should access</span></div>
-      <div class="field"><label for="f-rate-ep">Rate-limit Probe Endpoint</label><input id="f-rate-ep" value="/auth/login"><span class="hint">Also used for verbose-error and injection tests</span></div>
-    </div>
-  </div><!-- /card -->
-  <div class="step-nav">
-    <button class="btn-back" id="btn-back-3">&#8592; Back</button>
-    <button class="btn-next" id="btn-next-3">Next: Select Tests &#8594;</button>
-  </div>
-  </div><!-- /step-3 -->
-
-  <!-- ── Step 4: Tests & Run ────────────────────────────── -->
-  <div id="step-4" class="step-pane">
-  <div class="card">
-    <h2>Select Tests
-      <span class="info-icon" onclick="openHelp('fq-11')" title="What are the Beyond OWASP tests?">i</span>
-    </h2>
-    <div class="test-grid">
-      <label class="test-lbl"><input type="checkbox" id="t-api1" checked><div><span class="cat-name">API1 · BOLA</span><span class="cat-desc">Object-level access: scanner logs in as User 1 and tries to access User 2's resource</span></div></label>
-      <label class="test-lbl"><input type="checkbox" id="t-api2" checked><div><span class="cat-name">API2 · Authentication</span><span class="cat-desc">JWT weak secret + alg:none bypass + expired token acceptance</span></div></label>
-      <label class="test-lbl"><input type="checkbox" id="t-api3" checked><div><span class="cat-name">API3 · Mass Assignment</span><span class="cat-desc">PUT with extra fields (role=admin, balance=999999) — checks allowlist enforcement</span></div></label>
-      <label class="test-lbl"><input type="checkbox" id="t-api4" checked><div><span class="cat-name">API4 · Rate Limiting</span><span class="cat-desc">12 rapid login failures — expects HTTP 429 after threshold</span></div></label>
-      <label class="test-lbl"><input type="checkbox" id="t-api5" checked><div><span class="cat-name">API5 · Function Auth</span><span class="cat-desc">Regular-user token on admin routes — expects 403 Forbidden</span></div></label>
-      <label class="test-lbl"><input type="checkbox" id="t-api7" checked><div><span class="cat-name">API7 · SSRF</span><span class="cat-desc">?url/callback/fetch params pointing to 169.254.169.254 and internal services</span></div></label>
-      <label class="test-lbl"><input type="checkbox" id="t-api8" checked><div><span class="cat-name">API8 · Misconfiguration</span><span class="cat-desc">CORS, security headers, schema exposure, verbose errors, sensitive paths</span></div></label>
-      <label class="test-lbl"><input type="checkbox" id="t-api9" checked><div><span class="cat-name">API9 · Shadow APIs</span><span class="cat-desc">Probes /v0, /api/internal, /api/test, /api/beta — undocumented endpoints</span></div></label>
-    </div>
-    <div style="margin-top:16px;margin-bottom:8px;font-size:.75em;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:#f0883e">&#9888; Extended — CWE / MITRE / Beyond OWASP</div>
-    <div class="test-grid">
-      <label class="test-lbl"><input type="checkbox" id="t-ext_verb" checked><div><span class="cat-name" style="color:#f0883e">HTTP Verb Tampering</span><span class="cat-desc">DELETE/TRACE/PATCH on read-only endpoints — CVE-2010-3333 class, CWE-650</span></div></label>
-      <label class="test-lbl"><input type="checkbox" id="t-ext_traversal" checked><div><span class="cat-name" style="color:#f0883e">Path Traversal</span><span class="cat-desc">../../etc/passwd variants — CVE-2021-41773 (Apache), CVE-2021-42013, CWE-22</span></div></label>
-      <label class="test-lbl"><input type="checkbox" id="t-ext_injection" checked><div><span class="cat-name" style="color:#f0883e">SQL Injection</span><span class="cat-desc">Error-based SQLi — CVE-2019-14234 (Django), CVE-2012-1823, CWE-89</span></div></label>
-      <label class="test-lbl"><input type="checkbox" id="t-ext_redirect" checked><div><span class="cat-name" style="color:#f0883e">Open Redirect</span><span class="cat-desc">?redirect/url/next to external domain — CVE-2019-11229 class, CWE-601</span></div></label>
-      <label class="test-lbl"><input type="checkbox" id="t-ext_xxe" checked><div><span class="cat-name" style="color:#f0883e">XXE Injection</span><span class="cat-desc">XML SYSTEM entity disclosure — CVE-2019-0811, CVE-2018-8016, CWE-611</span></div></label>
-      <label class="test-lbl"><input type="checkbox" id="t-ext_crlf" checked><div><span class="cat-name" style="color:#f0883e">CRLF / Header Injection</span><span class="cat-desc">%0d%0a response splitting — CVE-2020-26935, CVE-2019-9740, CWE-93</span></div></label>
-      <label class="test-lbl"><input type="checkbox" id="t-ext_cmd" checked><div><span class="cat-name" style="color:#f0883e">Command Injection</span><span class="cat-desc">;id $(id) in URL params — CVE-2014-6271 (Shellshock), CVE-2021-44228, CWE-78</span></div></label>
-    </div>
-    <div style="margin-top:16px;margin-bottom:8px;font-size:.75em;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:#bc8cff">&#128274; Privacy &amp; Inventory</div>
-    <div class="test-grid">
-      <label class="test-lbl"><input type="checkbox" id="t-pii" checked><div><span class="cat-name" style="color:#bc8cff">PII / Sensitive Data Exposure</span><span class="cat-desc">Scans API responses for emails, phone numbers, credit cards, SSNs, passwords, AWS keys — GDPR Art.32 / CWE-312</span></div></label>
-      <label class="test-lbl"><input type="checkbox" id="t-graphql_scan" checked><div><span class="cat-name" style="color:#bc8cff">GraphQL Introspection Probe</span><span class="cat-desc">Probes /graphql, /api/graphql — introspection, depth limits, batch abuse — API9:2023</span></div></label>
-    </div>
-    <div style="margin-top:10px;display:flex;gap:12px">
-      <button type="button" class="link-btn" id="btn-select-all">Select All</button>
-      <button type="button" class="link-btn" id="btn-clear-all">Clear All</button>
-    </div>
-    <!-- Settings: org name + webhook -->
-    <div class="settings-card" style="margin-top:18px">
-      <h3>&#9881; Report &amp; Alert Settings</h3>
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
-        <div class="field" style="margin-bottom:0">
-          <label>Organisation Name (for HTML report)</label>
-          <input type="text" id="f-org-name" placeholder="e.g. Acme Security Team" style="background:#0d1117;border:1px solid #30363d;border-radius:5px;color:#c9d1d9;padding:7px 9px;font-size:.85em;font-family:inherit;width:100%">
-        </div>
-        <div class="field" style="margin-bottom:0">
-          <label>Webhook URL (Slack / Teams)</label>
-          <input type="text" id="f-webhook-url" placeholder="https://hooks.slack.com/services/…" style="background:#0d1117;border:1px solid #30363d;border-radius:5px;color:#c9d1d9;padding:7px 9px;font-size:.85em;font-family:inherit;width:100%">
-        </div>
-      </div>
-    </div>
-    <div style="display:flex;align-items:center;gap:14px;margin-top:20px;flex-wrap:wrap">
-      <button class="btn-back" id="btn-back-4">&#8592; Back</button>
-      <button type="button" class="btn btn-primary" id="scan-btn">&#9654; Run Scan</button>
-      <span style="font-size:.8em;color:#8b949e">Takes 20–90 seconds depending on the target.</span>
-    </div>
-  </div><!-- /card step-4 -->
-  </div><!-- /step-4 -->
-
-  <div id="status-bar" style="display:none"></div>
-  <div id="results" style="margin-top:16px"></div>
-</div>
-
-<script>
-var CVE_DB = {
-  "API1:2023 - Broken Object Level Authorization": {
-    cves:["CVE-2019-14234","CVE-2020-7927","CVE-2021-21302"],
-    owasp_ref:"https://owasp.org/API-Security/editions/2023/en/0xa1-broken-object-level-authorization/",
-    severity:"HIGH",
-    description:"The API retrieves data based on a client-supplied identifier without verifying that the requesting user is authorised to access that specific object.",
-    fixes:["Verify ownership on every request: current_user.id == resource.owner_id.","Use unpredictable UUIDs instead of sequential integer IDs to reduce guessability.","Apply an authorization middleware that enforces ownership rather than repeating checks per endpoint.","Write integration tests that log in as User A and request User B's resources — expect 403."]
-  },
-  "API2:2023 - Broken Authentication": {
-    cves:["CVE-2018-1000531","CVE-2022-21449","CVE-2021-27958"],
-    owasp_ref:"https://owasp.org/API-Security/editions/2023/en/0xa2-broken-authentication/",
-    severity:"CRITICAL",
-    description:"Authentication mechanisms are implemented incorrectly, allowing attackers to forge tokens or bypass authentication via algorithm confusion (alg:none).",
-    fixes:["Load JWT secrets from environment variables only — never hard-code them.","Always set an exp claim in JWTs; 15-30 minutes is typical.","Explicitly validate the alg header and reject tokens with alg=none or unexpected algorithms.","Rate-limit login endpoints to 5 attempts per minute per IP."]
-  },
-  "API3:2023 - Broken Object Property Level Authorization": {
-    cves:["CVE-2012-2676","CVE-2022-32532","CVE-2021-41079"],
-    owasp_ref:"https://owasp.org/API-Security/editions/2023/en/0xa3-broken-object-property-level-authorization/",
-    severity:"HIGH",
-    description:"The API accepts more fields than intended, allowing clients to modify properties they should never control.",
-    fixes:["Define strict input schemas listing only allowed fields.","Never pass user input directly to ORM update calls — always use an allowlist.","Treat role, is_admin, and balance as server-controlled fields.","Return a response schema that excludes sensitive fields like password hash."]
-  },
-  "API4:2023 - Unrestricted Resource Consumption": {
-    cves:["CVE-2019-11324","CVE-2020-26258","CVE-2021-25742"],
-    owasp_ref:"https://owasp.org/API-Security/editions/2023/en/0xa4-unrestricted-resource-consumption/",
-    severity:"MEDIUM",
-    description:"The API does not limit request rate or volume, enabling brute-force and credential stuffing.",
-    fixes:["Apply per-IP rate limiting on auth endpoints (5/minute).","Apply per-user rate limiting on data endpoints to prevent scraping.","Set maximum request body sizes.","Implement exponential backoff after repeated failures."]
-  },
-  "API5:2023 - Broken Function Level Authorization": {
-    cves:["CVE-2021-41773","CVE-2022-22947","CVE-2020-14882"],
-    owasp_ref:"https://owasp.org/API-Security/editions/2023/en/0xa5-broken-function-level-authorization/",
-    severity:"HIGH",
-    description:"Administrative endpoints are accessible to regular users because the API checks authentication but not the user role.",
-    fixes:["Default to deny — every endpoint must declare the required role.","Use a shared authorization dependency that verifies role on every admin route.","Keep admin functionality on a separate service with network-level controls.","Audit all routes regularly."]
-  },
-  "API8:2023 - Security Misconfiguration": {
-    cves:["CVE-2021-44228","CVE-2020-1938","CVE-2019-0232"],
-    owasp_ref:"https://owasp.org/API-Security/editions/2023/en/0xa8-security-misconfiguration/",
-    severity:"MEDIUM",
-    description:"The API exposes sensitive information through debug endpoints, verbose errors, permissive CORS, missing security headers, or public API documentation.",
-    fixes:["Remove debug endpoints before deploying to production.","Configure CORS to allow only known origins; never use wildcard with credentialed requests.","Return generic error messages — never reveal internal details.","Disable interactive API docs in production and add all recommended security headers."]
-  }
-};
-
-var PRESETS = {
-  vulnerable: {
-    target: "http://vulnerable-api:8000", apiType: "rest",
-    authMode: "login", authEndpoint: "/auth/login", tokenField: "access_token",
-    credentials: '{"username": "alice", "password": "alice123"}',
-    bolaPath: "/users/{id}", updatePath: "/users/1", protectedPath: "/admin/users", rateEp: "/auth/login"
-  },
-  hardened: {
-    target: "http://hardened-api:8001", apiType: "rest",
-    authMode: "login", authEndpoint: "/auth/login", tokenField: "access_token",
-    credentials: '{"username": "alice", "password": "alice123"}',
-    bolaPath: "/users/{id}", updatePath: "/users/1", protectedPath: "/admin/users", rateEp: "/auth/login"
-  },
-  gemini: {
-    target: "https://generativelanguage.googleapis.com", apiType: "rest",
-    authMode: "queryparam", queryParamName: "key", queryParamValue: "",
-    authEndpoint: "/v1beta/models", tokenField: "access_token", credentials: "",
-    bolaPath: "/v1beta/models/{id}", updatePath: "/v1beta/models/gemini-pro",
-    protectedPath: "/v1beta/models", rateEp: "/v1beta/models"
-  },
-  graphql: {
-    target: "", apiType: "graphql",
-    authMode: "bearer", authEndpoint: "/graphql", tokenField: "access_token", credentials: "",
-    bolaPath: "/graphql", updatePath: "/graphql", protectedPath: "/graphql", rateEp: "/graphql"
-  },
-  external: {
-    target: "", apiType: "rest",
-    authMode: "login", authEndpoint: "/auth/login", tokenField: "access_token", credentials: "",
-    bolaPath: "/users/{id}", updatePath: "/users/1", protectedPath: "/admin/users", rateEp: "/auth/login"
-  }
-};
-
-var _authMode = "login";
-var _apiType  = "rest";
-var _lastScan = null;
-
-function setAuthTab(mode) {
-  var panels = ["login", "bearer", "apikey", "queryparam", "basicauth", "none"];
-  var tabs = document.querySelectorAll(".auth-tab");
-  for (var i = 0; i < tabs.length; i++) {
-    var t = tabs[i];
-    if (t.getAttribute("data-auth") === mode) { t.classList.add("active"); }
-    else { t.classList.remove("active"); }
-  }
-  for (var j = 0; j < panels.length; j++) {
-    var el = document.getElementById("auth-" + panels[j]);
-    if (el) el.style.display = panels[j] === mode ? "block" : "none";
-  }
-  _authMode = mode;
-}
-
-function setApiType(type) {
-  _apiType = type;
-  var btns = document.querySelectorAll(".api-type-btn");
-  for (var i = 0; i < btns.length; i++) {
-    if (btns[i].getAttribute("data-aptype") === type) { btns[i].classList.add("active"); }
-    else { btns[i].classList.remove("active"); }
-  }
-}
-
-function loadPreset(name) {
-  var p = PRESETS[name];
-  if (!p) return;
-  document.getElementById("f-target").value = p.target || "";
-  document.getElementById("f-auth-ep").value = p.authEndpoint || "/auth/login";
-  document.getElementById("f-token-field").value = p.tokenField || "access_token";
-  document.getElementById("f-auth-body").value = p.credentials || "";
-  document.getElementById("f-bola").value = p.bolaPath || "/users/{id}";
-  document.getElementById("f-update").value = p.updatePath || "/users/1";
-  document.getElementById("f-protected").value = p.protectedPath || "/admin/users";
-  document.getElementById("f-rate-ep").value = p.rateEp || "/auth/login";
-  document.getElementById("f-extra-headers").value = "";
-  // Query param preset fields
-  if (p.queryParamName) document.getElementById("f-qp-name").value = p.queryParamName;
-  if (p.queryParamValue !== undefined) document.getElementById("f-qp-value").value = p.queryParamValue;
-  setAuthTab(p.authMode || "login");
-  setApiType(p.apiType || "rest");
-  var discMsg = document.getElementById("discover-msg");
-  if (!p.target) {
-    discMsg.textContent = "Enter the target URL then click Discover Schema.";
-    discMsg.style.color = "#8b949e";
-  } else if (name === "gemini") {
-    discMsg.textContent = "Paste your Google AI Studio API key into the Query Param value field.";
-    discMsg.style.color = "#e3b341";
-  } else {
-    discMsg.textContent = "";
-  }
-}
-
-function toggleAll(checked) {
-  var ids = ["api1","api2","api3","api4","api5","api7","api8","api9",
-             "ext_verb","ext_traversal","ext_injection","ext_redirect",
-             "ext_xxe","ext_crlf","ext_cmd","pii","graphql_scan"];
-  for (var i = 0; i < ids.length; i++) {
-    var cb = document.getElementById("t-" + ids[i]);
-    if (cb) cb.checked = checked;
-  }
-}
-
-/* ── Scan history (localStorage) ───────────────────────────────────── */
-var HIST_KEY = "mazapi_scan_history";
-var FP_KEY_SCAN = "mazapi_scan_fp";
-
-function getHistory() {
-  try { return JSON.parse(localStorage.getItem(HIST_KEY) || "[]"); } catch(e) { return []; }
-}
-
-function saveHistory(data) {
-  try {
-    var hist = getHistory().filter(function(h){ return h.target !== data.target; });
-    hist.unshift({
-      target: data.target, score: data.score,
-      total: data.total_tests, vulnerable: data.total_vulnerable,
-      date: new Date().toISOString(),
-      results: (function(){ var out=[]; (data.categories||[]).forEach(function(c){ (c.tests||[]).forEach(function(t){ out.push({test:t.test,category:c.category,vulnerable:t.vulnerable}); }); }); return out; })()
-    });
-    localStorage.setItem(HIST_KEY, JSON.stringify(hist.slice(0, 10)));
-  } catch(e) {}
-}
-
-function getLastScanHistory(target) {
-  return getHistory().find(function(h){ return h.target === target; }) || null;
-}
-
-function getFPStore() {
-  try { return JSON.parse(localStorage.getItem(FP_KEY_SCAN) || "{}"); } catch(e) { return {}; }
-}
-
-function setFP(target, testName, state) {
-  var fps = getFPStore();
-  var key = target + "::" + testName;
-  if (state === null) delete fps[key]; else fps[key] = {state: state, date: new Date().toISOString()};
-  try { localStorage.setItem(FP_KEY_SCAN, JSON.stringify(fps)); } catch(e) {}
-}
-
-function addRegressionTags(categories, lastScan) {
-  if (!lastScan) return categories;
-  var prev = {};
-  (lastScan.results || []).forEach(function(r){ prev[r.test] = r.vulnerable; });
-  categories.forEach(function(cat){
-    (cat.tests || []).forEach(function(t){
-      var was = prev[t.test];
-      if (was === undefined)          t.regression = t.vulnerable ? "NEW" : null;
-      else if (was && t.vulnerable)   t.regression = "RECURRING";
-      else if (!was && t.vulnerable)  t.regression = "NEW";
-      else if (was && !t.vulnerable)  t.regression = "FIXED";
-      else                            t.regression = null;
-    });
-  });
-  return categories;
-}
-
-/* ── SARIF client-side export ───────────────────────────────────────── */
-function exportSARIF(data) {
-  var seen = {}, rules = [], results = [];
-  (data.categories||[]).forEach(function(cat){
-    var rid = cat.category.replace(/[^A-Za-z0-9-]/g,"-").slice(0,64);
-    if (!seen[rid]) { seen[rid]=1; rules.push({id:rid,name:cat.category.split(" - ")[0],shortDescription:{text:cat.category}}); }
-    (cat.tests||[]).forEach(function(t){
-      if (!t.vulnerable) return;
-      results.push({ruleId:rid,level:(["CRITICAL","HIGH"].indexOf(t.severity||"")>=0)?"error":"warning",message:{text:t.test+": "+t.actual},locations:[{physicalLocation:{artifactLocation:{uri:data.target||"",uriBaseId:"TARGETROOT"}}}],properties:{severity:t.severity,compliance:cat.compliance||{}}});
-    });
-  });
-  var sarif = {version:"2.1.0","$schema":"https://json.schemastore.org/sarif-2.1.0.json",runs:[{tool:{driver:{name:"MazAPI Scanner",version:"2.0.0",rules:rules}},results:results,properties:{target:data.target,scannedAt:new Date().toISOString()}}]};
-  downloadJSON(sarif, "mazapi-" + Date.now() + ".sarif");
-}
-
-/* ── HTML report client-side ────────────────────────────────────────── */
-function exportHTMLReport(data) {
-  var orgName = (document.getElementById("f-org-name")||{}).value || "MazAPI Scanner";
-  var sc = data.score; var color = sc>=90?"#3fb950":sc>=70?"#e3b341":"#f85149";
-  var fps = getFPStore(); var target = data.target;
-  var SEV = {CRITICAL:"#ff6b6b",HIGH:"#f85149",MEDIUM:"#e3b341",LOW:"#58a6ff"};
-  var rows = "";
-  (data.categories||[]).forEach(function(cat){
-    (cat.tests||[]).forEach(function(t){
-      var fp = fps[target+"::"+t.test]; var sev = SEV[t.severity]||"#8b949e"; var vuln = t.vulnerable && !fp;
-      var fpBadge = fp?'<span style="background:#30363d;color:#8b949e;padding:1px 6px;border-radius:3px;font-size:.72em;margin-left:5px">'+(fp.state==="fp"?"FALSE POSITIVE":"ACCEPTED RISK")+"</span>":'';
-      var regColor = {NEW:"#f85149",RECURRING:"#e3b341",FIXED:"#3fb950"}[t.regression]||"";
-      var regBadge = t.regression?'<span style="border:1px solid '+regColor+';color:'+regColor+';padding:1px 5px;border-radius:3px;font-size:.7em;margin-left:5px">'+t.regression+"</span>":'';
-      var comp = cat.compliance;
-      var compHtml = comp?'<div style="font-size:.76em;color:#8b949e;margin-top:6px"><b style="color:#58a6ff">PCI-DSS</b> '+(comp.pci_dss||[]).join(', ')+' &nbsp;<b style="color:#58a6ff">GDPR</b> '+(comp.gdpr||[]).join(', ')+' &nbsp;<b style="color:#58a6ff">ISO 27001</b> '+(comp.iso27001||[]).join(', ')+'</div>':'';
-      rows += '<div style="border-left:3px solid '+(vuln?sev:"#30363d")+';padding:10px 14px;margin-bottom:8px;border-radius:0 6px 6px 0;background:'+(vuln?"rgba(248,81,73,.04)":"rgba(63,185,80,.04)")+'">'
-        +'<div style="display:flex;justify-content:space-between"><span style="font-weight:600;color:'+(vuln?sev:"#3fb950")+'">'+(vuln?"✗":"✓")+" "+t.test+fpBadge+regBadge+'</span><span style="font-size:.77em;color:'+sev+'">'+t.severity+'</span></div>'
-        +'<div style="font-size:.77em;color:#8b949e;margin-top:2px">'+cat.category+'</div>'
-        +'<div style="font-size:.82em;margin-top:4px">'+t.actual+'</div>'
-        +compHtml+"</div>";
-    });
-  });
-  var html = '<!DOCTYPE html><html><head><meta charset="UTF-8"><title>MazAPI Report</title><style>*{box-sizing:border-box;margin:0;padding:0}body{font-family:system-ui;background:#0d1117;color:#c9d1d9;padding:28px}</style></head><body>'
-    +'<div style="text-align:center;margin-bottom:24px"><h1 style="color:#58a6ff;font-size:1.8em">'+orgName+'</h1><p style="color:#8b949e">API Security Scan Report</p></div>'
-    +'<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:20px">'
-    +[["Score",sc+"%",color],["Vulnerable",data.total_vulnerable,"#f85149"],["Secure",(data.total_tests-data.total_vulnerable),"#3fb950"],["Tests",data.total_tests,"#58a6ff"]].map(function(x){return '<div style="background:#161b22;border:1px solid #30363d;border-radius:8px;padding:14px;text-align:center"><div style="font-size:1.8em;font-weight:700;color:'+x[2]+'">'+x[1]+'</div><div style="font-size:.79em;color:#8b949e;margin-top:4px">'+x[0]+'</div></div>';}).join("")
-    +'</div><div style="background:#161b22;border:1px solid #30363d;border-radius:8px;padding:11px 16px;margin-bottom:18px;font-size:.83em;color:#8b949e"><b style="color:#c9d1d9">Target:</b> '+data.target+' &nbsp;|&nbsp; <b style="color:#c9d1d9">Scanned:</b> '+new Date().toLocaleString()+'</div>'
-    +rows
-    +'<div style="text-align:center;padding:16px;color:#8b949e;font-size:.77em;border-top:1px solid #21262d;margin-top:20px">MazAPI Scanner v2.0 — CY384 API Security Project, UMaT Ghana</div></body></html>';
-  var blob = new Blob([html], {type:"text/html"});
-  var a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "mazapi-report-"+Date.now()+".html"; a.click();
-}
-
-/* ── Postman/OpenAPI export ─────────────────────────────────────────── */
-function exportPostman() {
-  if (!_lastScan) return;
-  fetch("/monitor/export/postman", {
-    method: "POST", headers: {"Content-Type":"application/json"},
-    body: JSON.stringify({target: _lastScan.target, endpoints: {}})
-  }).then(function(r){return r.json();}).then(function(col){ downloadJSON(col, "mazapi-postman-"+Date.now()+".json"); });
-}
-
-function exportOpenAPI() {
-  if (!_lastScan) return;
-  fetch("/monitor/export/openapi", {
-    method: "POST", headers: {"Content-Type":"application/json"},
-    body: JSON.stringify({target: _lastScan.target, endpoints: {}})
-  }).then(function(r){return r.json();}).then(function(spec){ downloadJSON(spec, "mazapi-openapi-"+Date.now()+".json"); });
-}
-
-/* ── Send webhook ───────────────────────────────────────────────────── */
-function sendWebhook() {
-  if (!_lastScan) return;
-  var url = (document.getElementById("f-webhook-url")||{}).value || "";
-  if (!url) { alert("Enter a webhook URL in the Settings section (Step 4)."); return; }
-  var btn = document.getElementById("btn-webhook");
-  if (btn) { btn.textContent = "Sending…"; btn.disabled = true; }
-  fetch("/monitor/scan/notify", {
-    method: "POST", headers: {"Content-Type":"application/json"},
-    body: JSON.stringify({
-      webhook_url: url, target: _lastScan.target, score: _lastScan.score,
-      total_tests: _lastScan.total_tests, total_vulnerable: _lastScan.total_vulnerable,
-      categories: _lastScan.categories
-    })
-  }).then(function(r){return r.json();}).then(function(){
-    if (btn) { btn.textContent = "✓ Sent"; setTimeout(function(){ btn.textContent="🔔 Send Alert"; btn.disabled=false; }, 2500); }
-  }).catch(function(e){
-    if (btn) { btn.textContent = "✗ Failed"; setTimeout(function(){ btn.textContent="🔔 Send Alert"; btn.disabled=false; }, 2000); }
-  });
-}
-
-/* ── Generic download helper ────────────────────────────────────────── */
-function downloadJSON(obj, filename) {
-  var blob = new Blob([JSON.stringify(obj, null, 2)], {type:"application/json"});
-  var a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = filename; a.click();
-}
-
-/* ── Scan history panel ─────────────────────────────────────────────── */
-function renderHistoryPanel() {
-  var hist = getHistory();
-  if (!hist.length) return "";
-  var COLOR = function(sc){ return sc>=90?"#3fb950":sc>=70?"#e3b341":"#f85149"; };
-  var rows = hist.map(function(h){
-    var newC = (h.results||[]).filter(function(r){ return r.regression==="NEW"; }).length;
-    var fixC = (h.results||[]).filter(function(r){ return r.regression==="FIXED"; }).length;
-    return '<div class="history-block"><div class="history-hdr">'
-      +'<span style="font-family:monospace;font-size:.82em;color:#58a6ff">'+h.target+'</span>'
-      +'<span style="font-size:1.1em;font-weight:700;color:'+COLOR(h.score)+'">'+h.score+'%</span></div>'
-      +'<div style="font-size:.76em;color:#8b949e">'+new Date(h.date).toLocaleString()+' &nbsp;|&nbsp; '+h.vulnerable+'/'+h.total+' vulnerable'
-      +(newC?' &nbsp;<span style="color:#f85149">+'+newC+' new</span>':'')
-      +(fixC?' &nbsp;<span style="color:#3fb950">&#8722;'+fixC+' fixed</span>':'')+'</div></div>';
-  }).join("");
-  return '<div style="margin-top:20px"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">'
-    +'<span style="font-size:.75em;font-weight:700;text-transform:uppercase;letter-spacing:.07em;color:#8b949e">Scan History</span>'
-    +'<button class="link-btn" id="btn-clear-hist" style="font-size:.76em">Clear history</button></div>'
-    +rows+'</div>';
-}
-
-function discoverSchema() {
-  var target = document.getElementById("f-target").value.trim();
-  if (!target) {
-    alert("Enter a target URL first");
-    return;
-  }
-  var msg = document.getElementById("discover-msg");
-  msg.textContent = "Discovering...";
-  msg.style.color = "#8b949e";
-  fetch("/monitor/scan/discover?target=" + encodeURIComponent(target))
-    .then(function(r) { return r.json(); })
-    .then(function(data) {
-      var paths = data.paths || [];
-      // Auto-fill form fields from discovered paths
-      var up = null;
-      for (var i = 0; i < paths.length; i++) {
-        if (/\{[^}]+\}/.test(paths[i]) && /user/i.test(paths[i])) { up = paths[i]; break; }
-      }
-      if (!up) {
-        for (var j = 0; j < paths.length; j++) {
-          if (/\{[^}]+\}/.test(paths[j])) { up = paths[j]; break; }
-        }
-      }
-      if (up) {
-        document.getElementById("f-bola").value = up.replace(/\{[^}]+\}/g, "{id}");
-        document.getElementById("f-update").value = up.replace(/\{[^}]+\}/g, "1");
-      }
-      for (var k = 0; k < paths.length; k++) {
-        if (/admin/i.test(paths[k])) {
-          document.getElementById("f-protected").value = paths[k].replace(/\{[^}]+\}/g, "1");
-          break;
-        }
-      }
-      if (data.total_paths > 0) {
-        var srcs = data.sources || {};
-        var srcList = [];
-        if (srcs.openapi)    srcList.push("OpenAPI docs");
-        if (srcs.js_crawl)   srcList.push("JS analysis");
-        if (srcs.path_probe) srcList.push("path probing");
-        var label = "✓ Discovered " + data.total_paths + " endpoint" +
-                    (data.total_paths !== 1 ? "s" : "");
-        if (data.api_title) label += " — " + data.api_title;
-        if (srcList.length) label += " (via " + srcList.join(", ") + ")";
-        msg.textContent = label;
-        msg.style.color = "#3fb950";
-        // Show discovered path list as tooltip/detail
-        var discList = document.getElementById("discover-paths");
-        if (!discList) {
-          discList = document.createElement("div");
-          discList.id = "discover-paths";
-          discList.style.cssText = "margin-top:8px;padding:8px 10px;background:#0d1117;border:1px solid #21262d;border-radius:6px;font-size:.76em;color:#8b949e;max-height:110px;overflow-y:auto;font-family:monospace";
-          msg.parentNode.insertBefore(discList, msg.nextSibling);
-        }
-        discList.textContent = paths.slice(0, 30).join("  ·  ") +
-                               (paths.length > 30 ? "  … +" + (paths.length-30) + " more" : "");
-      } else {
-        msg.textContent = "No API endpoints discovered. Try entering the API base URL directly.";
-        msg.style.color = "#e3b341";
-      }
-    })
-    .catch(function(e) {
-      msg.textContent = "Error: " + e.message;
-      msg.style.color = "#f85149";
-    });
-}
-
-function runScan() {
-  var target = document.getElementById("f-target").value.trim();
-  if (!target) { alert("Enter a target URL"); return; }
-
-  var testIds = ["api1","api2","api3","api4","api5","api7","api8","api9",
-                 "ext_verb","ext_traversal","ext_injection","ext_redirect",
-                 "ext_xxe","ext_crlf","ext_cmd","pii","graphql_scan"];
-  var tests = [];
-  for (var i = 0; i < testIds.length; i++) {
-    var cb = document.getElementById("t-" + testIds[i]);
-    if (cb && cb.checked) tests.push(testIds[i]);
-  }
-  if (tests.length === 0) { alert("Select at least one test category"); return; }
-
-  var authBody = null, directToken = null;
-  var apiKeyHeader = null, apiKeyValue = null;
-  var apiKeyQueryParam = null, apiKeyQueryValue = null;
-  var basicAuthUser = null, basicAuthPass = null;
-  var authEndpoint = document.getElementById("f-rate-ep").value || "/auth/login";
-  var tokenField = "access_token";
-
-  if (_authMode === "login") {
-    authEndpoint = document.getElementById("f-auth-ep").value || "/auth/login";
-    tokenField = document.getElementById("f-token-field").value || "access_token";
-    var raw = (document.getElementById("f-auth-body").value || "").trim();
-    if (raw) {
-      try { authBody = JSON.parse(raw); }
-      catch (e) { alert("Credentials must be valid JSON"); return; }
-    }
-  } else if (_authMode === "bearer") {
-    directToken = (document.getElementById("f-direct-token").value || "").trim() || null;
-  } else if (_authMode === "apikey") {
-    apiKeyHeader = (document.getElementById("f-api-key-header").value || "").trim() || null;
-    apiKeyValue  = (document.getElementById("f-api-key-value").value || "").trim() || null;
-  } else if (_authMode === "queryparam") {
-    apiKeyQueryParam = (document.getElementById("f-qp-name").value || "").trim() || null;
-    apiKeyQueryValue = (document.getElementById("f-qp-value").value || "").trim() || null;
-  } else if (_authMode === "basicauth") {
-    basicAuthUser = (document.getElementById("f-basic-user").value || "").trim() || null;
-    basicAuthPass = (document.getElementById("f-basic-pass").value || "") || null;
-  }
-
-  var extraHeaders = null;
-  var ehRaw = (document.getElementById("f-extra-headers").value || "").trim();
-  if (ehRaw) {
-    try { extraHeaders = JSON.parse(ehRaw); }
-    catch (e) { alert('Extra Headers must be valid JSON — e.g. {"X-Tenant-ID": "acme"}'); return; }
-  }
-
-  var payload = {
-    target: target,
-    auth_endpoint: authEndpoint,
-    auth_body: authBody,
-    token_field: tokenField,
-    direct_token: directToken,
-    api_key_header: apiKeyHeader,
-    api_key_value: apiKeyValue,
-    api_key_query_param: apiKeyQueryParam,
-    api_key_query_value: apiKeyQueryValue,
-    basic_auth_user: basicAuthUser,
-    basic_auth_pass: basicAuthPass,
-    extra_headers: extraHeaders,
-    api_type: _apiType,
-    bola_path: document.getElementById("f-bola").value,
-    update_path: document.getElementById("f-update").value,
-    protected_path: document.getElementById("f-protected").value,
-    tests: tests
-  };
-
-  document.getElementById("scan-btn").disabled = true;
-  var bar = document.getElementById("status-bar");
-  bar.style.display = "block";
-  bar.innerHTML = '<span class="spinner"></span>Scanning <strong>' + target + '</strong> &mdash; may take 20-40 s&hellip;';
-  document.getElementById("results").innerHTML = "";
-
-  fetch("/monitor/scan", {
-    method: "POST",
-    headers: {"Content-Type": "application/json"},
-    body: JSON.stringify(payload)
-  })
-    .then(function(r) {
-      if (!r.ok) return r.text().then(function(t) { throw new Error(t); });
-      return r.json();
-    })
-    .then(function(data) {
-      _lastScan = data;
-      var prevScan = getLastScanHistory(data.target); // capture BEFORE overwriting history
-      saveHistory(data);
-      renderResults(data, prevScan);
-      bar.style.display = "none";
-    })
-    .catch(function(e) {
-      bar.innerHTML = '<span style="color:#f85149">Error: ' + e.message + '</span>';
-    })
-    .finally(function() {
-      document.getElementById("scan-btn").disabled = false;
-    });
-}
-
-function renderResults(data, prevScan) {
-  var el = document.getElementById("results");
-  var fps = getFPStore();
-  var target = data.target;
-  // prevScan: the scan from before this run (for regression detection)
-  // When called from an FP button re-render, prevScan is undefined → no regression mutation
-  if (prevScan !== undefined) addRegressionTags(data.categories, prevScan);
-
-  var html = "";
-  var SEV_COLOR = {CRITICAL:"#ff6b6b",HIGH:"#f85149",MEDIUM:"#e3b341",LOW:"#58a6ff"};
-  var REG_COLOR = {NEW:"#f85149",RECURRING:"#e3b341",FIXED:"#3fb950"};
-
-  // ── Pre-scan status banner ──────────────────────────────────────────────────
-  var ps = data.pre_scan || {};
-  var psColor = "#8b949e", psIcon = "?";
-  if (ps.auth_valid === true)  { psColor = "#3fb950"; psIcon = "&#10003;"; }
-  if (ps.auth_valid === false) { psColor = "#f85149"; psIcon = "&#10007;"; }
-  var reachColor = ps.target_reachable ? "#3fb950" : "#f85149";
-  var reachLabel = ps.target_reachable ? ("Reachable" + (ps.reachable_status ? " (HTTP " + ps.reachable_status + ")" : "")) : "Unreachable";
-  var authLabel = "Auth: ";
-  if (!ps.auth_provided) { authLabel += "None"; psColor = "#8b949e"; psIcon = ""; }
-  else if (ps.auth_valid === true)  authLabel += "Valid";
-  else if (ps.auth_valid === false) authLabel += "Invalid";
-  else                              authLabel += "Unknown";
-
-  html += '<div style="background:#161b22;border:1px solid #30363d;border-radius:8px;padding:12px 16px;margin-bottom:18px;font-size:.84em">'
-    + '<div style="display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start">'
-    + '<div><span style="color:' + reachColor + ';font-weight:700">&#10003; Target: ' + reachLabel + '</span></div>'
-    + (ps.auth_provided
-        ? '<div><span style="color:' + psColor + ';font-weight:700">' + psIcon + ' ' + authLabel + '</span>'
-          + '<div style="color:#8b949e;font-size:.9em;margin-top:3px">' + (ps.auth_message || "") + '</div></div>'
-        : '<div style="color:#8b949e">' + (ps.auth_message || "") + '</div>')
-    + '</div></div>';
-
-  // ── Score cards + regression summary ────────────────────────────────────────
-  var sc = data.score >= 80 ? "green" : data.score >= 50 ? "yellow" : "red";
-  var newCount = 0, fixedCount = 0;
-  (data.categories||[]).forEach(function(c){ (c.tests||[]).forEach(function(t){ if(t.regression==="NEW") newCount++; if(t.regression==="FIXED") fixedCount++; }); });
-  html += '<div class="score-row">'
-    + '<div class="scard"><div class="num ' + sc + '">' + data.score + '%</div><div class="lbl">Security Score</div></div>'
-    + '<div class="scard"><div class="num blue">' + data.total_tests + '</div><div class="lbl">Tests Run</div></div>'
-    + '<div class="scard"><div class="num red">' + data.total_vulnerable + '</div><div class="lbl">Vulnerable</div></div>'
-    + '<div class="scard"><div class="num green">' + (data.total_tests - data.total_vulnerable) + '</div><div class="lbl">Passed</div></div>'
-    + '</div>';
-  if (newCount || fixedCount) {
-    html += '<div style="text-align:center;font-size:.8em;color:#8b949e;margin-bottom:10px">'
-      + (newCount  ? '<span style="color:#f85149;margin-right:10px">&#9650; ' + newCount  + ' new finding' + (newCount >1?"s":"") + '</span>' : "")
-      + (fixedCount? '<span style="color:#3fb950">&#9660; '                   + fixedCount + ' finding' + (fixedCount>1?"s":"") + ' fixed</span>' : "")
-      + '</div>';
-  }
-  html += '<p style="color:#8b949e;font-size:.83em;margin-bottom:16px">Target: <code>' + data.target + '</code> &nbsp;|&nbsp; ' + data.timestamp + '</p>';
-
-  // ── Category blocks ──────────────────────────────────────────────────────────
-  for (var ci = 0; ci < data.categories.length; ci++) {
-    var cat = data.categories[ci];
-    var cve = CVE_DB[cat.category] || null;
-    var comp = cat.compliance || null;
-    var catVuln = cat.vulnerable_count > 0;
-
-    // Compliance row for category header
-    var compBadges = comp ? '<div class="compliance-row" style="margin-top:8px;padding:0 18px 10px">'
-      + '<span class="comp-chip">PCI-DSS</span>' + (comp.pci_dss||[]).join(", ") + ' &nbsp;'
-      + '<span class="comp-chip">GDPR</span>' + (comp.gdpr||[]).join(", ") + ' &nbsp;'
-      + '<span class="comp-chip">ISO 27001</span>' + (comp.iso27001||[]).join(", ")
-      + '</div>' : '';
-
-    html += '<div class="cat-block"><div class="cat-hdr"><h3>' + cat.category + '</h3>'
-      + '<div style="display:flex;gap:8px;flex-wrap:wrap">'
-      + (cve ? '<span class="badge sev-' + cve.severity + '">' + cve.severity + '</span>' : '')
-      + '<span class="badge ' + (catVuln ? 'bv' : 'bs') + '">' + cat.vulnerable_count + '/' + cat.total + ' Vulnerable</span>'
-      + '</div></div>'
-      + compBadges;
-
-    // Per-test rows (expanded, not just a table)
-    html += '<div style="padding:0 8px 8px">';
-    for (var ti = 0; ti < cat.tests.length; ti++) {
-      var t = cat.tests[ti];
-      var fp = fps[target + "::" + t.test];
-      var sev = SEV_COLOR[t.severity] || "#8b949e";
-      var isVuln = t.vulnerable && !fp;
-      var fpBadge = fp ? '<span style="background:#30363d;color:#8b949e;padding:1px 6px;border-radius:3px;font-size:.71em;margin-left:5px">' + (fp.state==="fp"?"FALSE POSITIVE":"ACCEPTED RISK") + '</span>' : '';
-      var regBadge = t.regression ? '<span class="reg-badge" style="color:' + (REG_COLOR[t.regression]||"#8b949e") + ';border-color:' + (REG_COLOR[t.regression]||"#8b949e") + '">' + t.regression + '</span>' : '';
-
-      // Evidence panel
-      var NL = String.fromCharCode(10);
-      var evHtml = "";
-      if (t.evidence) {
-        var evText = t.evidence.request.method + ' ' + t.evidence.request.url;
-        if (t.evidence.request.body) evText += NL + 'Body: ' + t.evidence.request.body;
-        evText += NL + '→ HTTP ' + t.evidence.response.status;
-        if (t.evidence.response.snippet) evText += NL + t.evidence.response.snippet;
-        evHtml = '<details class="evidence-block"><summary>Evidence</summary>'
-          + '<pre class="evidence-pre">' + evText + '</pre></details>';
-      }
-
-      // False positive controls (only for vulnerable findings)
-      var fpBtns = "";
-      if (t.vulnerable) {
-        fpBtns = '<div class="fp-row">'
-          + '<button class="fp-btn js-fp' + (fp&&fp.state==="fp"?" active":"") + '" data-target="' + encodeURIComponent(target) + '" data-test="' + encodeURIComponent(t.test) + '" data-state="' + (fp&&fp.state==="fp"?"remove":"fp") + '">'
-          + (fp&&fp.state==="fp"?"&#10003; Unmark":"&#9872; False Positive") + '</button>'
-          + '<button class="fp-btn js-fp' + (fp&&fp.state==="risk"?" active":"") + '" data-target="' + encodeURIComponent(target) + '" data-test="' + encodeURIComponent(t.test) + '" data-state="' + (fp&&fp.state==="risk"?"remove":"risk") + '">'
-          + (fp&&fp.state==="risk"?"&#10003; Unmark":"&#128737; Accept Risk") + '</button>'
-          + '</div>';
-      }
-
-      html += '<div class="' + (fp ? 'result-fp' : '') + '" style="border-left:3px solid '+(isVuln?sev:"#30363d")+';padding:9px 12px;margin:5px 0;border-radius:0 5px 5px 0;background:'+(isVuln?"rgba(248,81,73,.05)":"rgba(63,185,80,.03)")+'">'
-        + '<div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:4px">'
-        + '<span style="font-weight:600;font-size:.87em;color:'+(isVuln?sev:"#3fb950")+'">'+(isVuln?"&#10007;":"&#10003;")+" "+t.test+fpBadge+regBadge+'</span>'
-        + '<span style="font-size:.76em;color:'+sev+';font-weight:700">'+t.severity+'</span></div>'
-        + '<div style="font-size:.78em;color:#8b949e;margin-top:2px"><code>' + t.request + '</code></div>'
-        + '<div style="font-size:.82em;margin-top:4px">' + t.actual + '</div>'
-        + evHtml + fpBtns + '</div>';
-    }
-    html += '</div>'; // /per-test rows
-
-    if (cve && catVuln) {
-      var badges2 = '';
-      for (var bi = 0; bi < cve.cves.length; bi++) {
-        badges2 += '<a class="cve-badge" href="https://nvd.nist.gov/vuln/detail/' + cve.cves[bi] + '" target="_blank">' + cve.cves[bi] + '</a>';
-      }
-      var fixItems2 = '';
-      for (var fi2 = 0; fi2 < cve.fixes.length; fi2++) {
-        fixItems2 += '<li>' + cve.fixes[fi2] + '</li>';
-      }
-      html += '<div class="cve-panel"><h4>CVE References &amp; Remediation</h4>'
-        + '<div class="cve-row">' + badges2
-        + '<a class="owasp-link" href="' + cve.owasp_ref + '" target="_blank">OWASP Reference &#x2192;</a>'
-        + '</div><p class="vuln-desc">' + cve.description + '</p>'
-        + '<div class="fixes"><ol>' + fixItems2 + '</ol></div></div>';
-    }
-    html += '</div>'; // /cat-block
-  }
-
-  // ── Export bar ───────────────────────────────────────────────────────────────
-  html += '<div class="export-bar" style="flex-wrap:wrap;gap:8px">'
-    + '<span style="font-size:.82em;color:#8b949e;margin-right:4px">Export:</span>'
-    + '<button type="button" class="btn-save btn-save-brief js-save" data-detail="brief">&#128196; Brief Report</button>'
-    + '<button type="button" class="btn-save btn-save-detail js-save" data-detail="detailed">&#128196; Detailed Report</button>'
-    + '<button type="button" class="btn-save" style="background:rgba(188,140,255,.1);color:#bc8cff;border-color:rgba(188,140,255,.4)" id="btn-sarif-dl">&#8675; SARIF</button>'
-    + '<button type="button" class="btn-save" style="background:rgba(88,166,255,.1);color:#58a6ff;border-color:rgba(88,166,255,.4)" id="btn-html-dl">&#8675; HTML Report</button>'
-    + '<button type="button" class="btn-save" style="background:rgba(63,185,80,.1);color:#3fb950;border-color:rgba(63,185,80,.4)" id="btn-webhook">&#128276; Send Alert</button>'
-    + '<span id="save-msg" style="font-size:.82em;margin-left:4px"></span></div>';
-
-  // ── Scan history panel ───────────────────────────────────────────────────────
-  html += renderHistoryPanel();
-
-  el.innerHTML = html;
-
-  // Wire FP buttons (re-renders on click)
-  el.querySelectorAll(".js-fp").forEach(function(btn){
-    btn.addEventListener("click", function(){
-      var tgt = decodeURIComponent(btn.getAttribute("data-target"));
-      var tn  = decodeURIComponent(btn.getAttribute("data-test"));
-      var st  = btn.getAttribute("data-state");
-      setFP(tgt, tn, st === "remove" ? null : st);
-      renderResults(data); // re-render with updated FP store
-    });
-  });
-
-  // Wire new export buttons
-  var sarifBtn = document.getElementById("btn-sarif-dl");
-  if (sarifBtn) sarifBtn.addEventListener("click", function(){ exportSARIF(data); });
-  var htmlBtn = document.getElementById("btn-html-dl");
-  if (htmlBtn) htmlBtn.addEventListener("click", function(){ exportHTMLReport(data); });
-  var whBtn = document.getElementById("btn-webhook");
-  if (whBtn) whBtn.addEventListener("click", sendWebhook);
-  var clrHistBtn = document.getElementById("btn-clear-hist");
-  if (clrHistBtn) clrHistBtn.addEventListener("click", function(){
-    try { localStorage.removeItem(HIST_KEY); } catch(e){}
-    renderResults(data);
-  });
-}
-
-function saveReport(detail) {
-  if (!_lastScan) return;
-  var msg = document.getElementById("save-msg");
-  if (!msg) return;
-  msg.style.color = "#8b949e";
-  msg.textContent = "Saving...";
-  fetch("/monitor/save-report", {
-    method: "POST",
-    headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({
-      target: _lastScan.target,
-      timestamp: _lastScan.timestamp,
-      score: _lastScan.score,
-      total_tests: _lastScan.total_tests,
-      total_vulnerable: _lastScan.total_vulnerable,
-      categories: _lastScan.categories,
-      detail: detail
-    })
-  })
-    .then(function(r) {
-      if (!r.ok) return r.text().then(function(t) { throw new Error(t); });
-      return r.json();
-    })
-    .then(function(res) {
-      msg.innerHTML = 'Saved! <a href="/monitor/reports/' + res.html_file + '" target="_blank" style="color:#58a6ff;font-weight:600">View Report &#x2192;</a>';
-    })
-    .catch(function(e) {
-      msg.style.color = "#f85149";
-      msg.textContent = "Error: " + e.message;
-    });
-}
-
-// ── Wizard navigation ─────────────────────────────────────────────────────────
-var _currentStep = 1;
-var _maxStep     = 1;   // highest step ever reached — used for free navigation
-var _totalSteps  = 4;
-
-function gotoStep(n) {
-  // Validate only when moving forward beyond already-visited steps
-  if (n > _maxStep) {
-    if (_currentStep === 1 || (n > 1 && _maxStep < 1)) {
-      var t = (document.getElementById("f-target").value || "").trim();
-      if (!t) {
-        document.getElementById("f-target").focus();
-        document.getElementById("f-target").style.borderColor = "#f85149";
-        setTimeout(function(){ document.getElementById("f-target").style.borderColor = ""; }, 1800);
-        var sb = document.getElementById("status-bar");
-        sb.style.display = "block";
-        sb.innerHTML = '<span style="color:#f85149">&#9888; Enter a target URL before continuing.</span>';
-        return;
-      }
-      if (!t.startsWith("http://") && !t.startsWith("https://")) {
-        var sb = document.getElementById("status-bar");
-        sb.style.display = "block";
-        sb.innerHTML = '<span style="color:#e3b341">&#9888; URL should start with http:// or https://</span>';
-      }
-    }
-  }
-
-  _currentStep = n;
-  if (n > _maxStep) _maxStep = n;
-
-  // show/hide panes
-  for (var i = 1; i <= _totalSteps; i++) {
-    var pane = document.getElementById("step-" + i);
-    if (pane) pane.classList.toggle("active", i === n);
-  }
-
-  // update step indicator circles + reachable styling
-  for (var i = 1; i <= _totalSteps; i++) {
-    var ws = document.getElementById("ws-" + i);
-    if (!ws) continue;
-    ws.classList.remove("active", "done", "reachable");
-    if (i === n)          ws.classList.add("active");
-    else if (i < n)       ws.classList.add("done");
-    else if (i <= _maxStep) ws.classList.add("reachable");  // visited but not current
-
-    var circle = ws.querySelector(".ws-circle");
-    if (circle) {
-      if (i < n && i <= _maxStep) circle.innerHTML = "&#10003;";  // ✓ for done+visited
-      else                         circle.textContent = String(i);
-    }
-
-    // cursor: pointer for any reachable step
-    ws.style.cursor = (i <= _maxStep) ? "pointer" : "default";
-    ws.style.opacity = (i <= _maxStep || i === n) ? "1" : "0.45";
-  }
-
-  // update connector lines
-  for (var i = 1; i <= _totalSteps - 1; i++) {
-    var line = document.getElementById("wl-" + i);
-    if (line) line.classList.toggle("done", i < n);
-  }
-  window.scrollTo({top: 0, behavior: "smooth"});
-}
-
-// ── FAQ Help panel ────────────────────────────────────────────────────────────
-function openHelp(targetId) {
-  document.getElementById("help-overlay").classList.add("open");
-  document.getElementById("help-panel").classList.add("open");
-  if (targetId) {
-    setTimeout(function() {
-      var btn = document.getElementById(targetId);
-      if (btn) {
-        var answerId = targetId.replace("fq-", "fa-");
-        // open this section
-        btn.classList.add("open");
-        var ans = document.getElementById(answerId);
-        if (ans) ans.classList.add("open");
-        btn.scrollIntoView({behavior: "smooth", block: "center"});
-      }
-    }, 250);
-  }
-}
-function closeHelp() {
-  document.getElementById("help-overlay").classList.remove("open");
-  document.getElementById("help-panel").classList.remove("open");
-}
-function toggleFaq(btn) {
-  var answerId = btn.id.replace("fq-", "fa-");
-  var ans = document.getElementById(answerId);
-  var isOpen = btn.classList.contains("open");
-  // close all others
-  var allBtns = document.querySelectorAll(".faq-q");
-  var allAnss = document.querySelectorAll(".faq-a");
-  for (var i = 0; i < allBtns.length; i++) allBtns[i].classList.remove("open");
-  for (var i = 0; i < allAnss.length; i++) allAnss[i].classList.remove("open");
-  if (!isOpen) {
-    btn.classList.add("open");
-    if (ans) ans.classList.add("open");
-  }
-}
-function faqSearch(val) {
-  var v = val.toLowerCase().trim();
-  var sections = document.querySelectorAll(".faq-section");
-  sections.forEach(function(sec) {
-    if (!v) { sec.style.display = ""; return; }
-    var kw = (sec.getAttribute("data-keywords") || "").toLowerCase();
-    var qText = (sec.querySelector(".faq-q") || {}).textContent || "";
-    var aText = (sec.querySelector(".faq-a") || {}).textContent || "";
-    sec.style.display = (kw.includes(v) || qText.toLowerCase().includes(v) || aText.toLowerCase().includes(v)) ? "" : "none";
-  });
-}
-
-function toggleTheme() {
-  var current = document.documentElement.getAttribute("data-theme") || "dark";
-  var next = current === "dark" ? "light" : "dark";
-  document.documentElement.setAttribute("data-theme", next);
-  localStorage.setItem("mazapiTheme", next);
-  var btn = document.getElementById("theme-toggle-btn");
-  if (btn) {
-    btn.textContent = next === "light" ? "🌙 Dark" : "☀️ Light";
-  }
-}
-
-document.addEventListener("DOMContentLoaded", function() {
-  // Theme initialization
-  var initialTheme = localStorage.getItem("mazapiTheme") || "dark";
-  document.documentElement.setAttribute("data-theme", initialTheme);
-  var themeBtn = document.getElementById("theme-toggle-btn");
-  if (themeBtn) {
-    themeBtn.textContent = initialTheme === "light" ? "🌙 Dark" : "☀️ Light";
-  }
-  // ── HAR file import ─────────────────────────────────────────────────────────
-  document.getElementById("har-file-input").addEventListener("change", function(e) {
-    var file = e.target.files[0];
-    if (!file) return;
-    showCaptureStatus("&#128229; Parsing " + file.name + "…", "Reading HAR entries…", "running");
-    lockStep1(true);
-    var reader = new FileReader();
-    reader.onload = function(ev) {
-      var harJson;
-      try { harJson = JSON.parse(ev.target.result); } catch(err) {
-        lockStep1(false);
-        showCaptureStatus("&#10060; HAR parse error", "Not valid JSON / HAR format: " + err.message, "error");
-        return;
-      }
-      fetch("/monitor/scan/import-har", {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify(harJson)
-      })
-      .then(function(r){ return r.json(); })
-      .then(function(d) {
-        lockStep1(false);
-        if (d.base_url) document.getElementById("f-target").value = d.base_url;
-        if (d.token)    document.getElementById("f-direct-token").value = d.token;
-        if (d.auth_endpoint) { document.getElementById("f-auth-ep").value = d.auth_endpoint; document.getElementById("f-rate-ep").value = d.auth_endpoint; }
-        if (d.bola_path) { document.getElementById("f-bola").value = d.bola_path; document.getElementById("f-update").value = d.bola_path.replace("{id}","1"); }
-        if (d.token) setAuthTab("bearer");
-        var srcs = [];
-        if (d.token) srcs.push("&#10003; bearer token");
-        if (d.api_keys && d.api_keys.length) srcs.push("&#10003; API key (" + d.api_keys[0].header + ")");
-        showCaptureStatus(
-          "&#10003; HAR imported — <b>" + d.total_paths + " endpoints</b> from " + d.entries_parsed + " requests",
-          srcs.length ? srcs.join(" &nbsp;·&nbsp; ") : "No auth token detected in HAR headers.",
-          "done"
-        );
-        if (d.paths && d.paths.length) {
-          var discList = document.getElementById("discover-paths");
-          if (!discList) { discList = document.createElement("div"); discList.id = "discover-paths"; discList.style.cssText = "margin-top:8px;padding:7px 10px;background:#0d1117;border:1px solid #21262d;border-radius:6px;font-size:.76em;color:#8b949e;max-height:80px;overflow-y:auto;font-family:monospace"; document.getElementById("capture-status-box").after(discList); }
-          discList.textContent = d.paths.slice(0,30).join("  ·  ") + (d.paths.length>30 ? "  …+" + (d.paths.length-30) + " more" : "");
-        }
-        setTimeout(function(){ gotoStep(2); }, 400);
-      })
-      .catch(function(err){ lockStep1(false); showCaptureStatus("&#10060; Error", err.message, "error"); });
-    };
-    reader.readAsText(file);
-  });
-  document.getElementById("btn-har").addEventListener("click", function(){
-    document.getElementById("har-file-input").click();
-  });
-
-  // Toggle arrow on capture-auth details open/close
-  var capDetails = document.getElementById("capture-auth-details");
-  if (capDetails) {
-    capDetails.addEventListener("toggle", function() {
-      var arrow = document.getElementById("capture-auth-arrow");
-      if (arrow) arrow.style.transform = capDetails.open ? "rotate(90deg)" : "";
-    });
-  }
-
-  // ── Capture status helpers ────────────────────────────────────────────────
-  var _captureAbort = null;
-
-  function showCaptureStatus(main, detail, state) {
-    // state: "running" | "done" | "error"
-    var box = document.getElementById("capture-status-box");
-    var mainEl   = document.getElementById("capture-status-main");
-    var detailEl = document.getElementById("capture-status-detail");
-    var spinner  = document.getElementById("capture-spinner");
-    var stopBtn  = document.getElementById("btn-stop-capture");
-    box.style.display = "block";
-    box.className = state === "error" ? "error" : (state === "done" ? "done" : "");
-    mainEl.innerHTML  = main;
-    detailEl.innerHTML = detail || "";
-    spinner.style.display  = (state === "running") ? "inline-block" : "none";
-    stopBtn.style.display  = (state === "running") ? "inline-block" : "none";
-  }
-
-  function hideCaptureStatus() {
-    document.getElementById("capture-status-box").style.display = "none";
-    document.getElementById("capture-login-steps").style.display = "none";
-  }
-
-  function lockStep1(locked) {
-    var step1 = document.getElementById("step-1");
-    if (locked) step1.classList.add("capture-locked");
-    else        step1.classList.remove("capture-locked");
-  }
-
-  function fillFromCapture(d) {
-    if (d.base_url)       document.getElementById("f-target").value    = d.base_url;
-    if (d.auth_endpoint)  document.getElementById("f-auth-ep").value   = d.auth_endpoint;
-    if (d.auth_endpoint)  document.getElementById("f-rate-ep").value   = d.auth_endpoint;
-    if (d.bola_path)      document.getElementById("f-bola").value      = d.bola_path;
-    if (d.update_path)    document.getElementById("f-update").value    = d.update_path;
-    if (d.protected_path) document.getElementById("f-protected").value = d.protected_path;
-    if (d.token) {
-      document.getElementById("f-direct-token").value = d.token;
-      setAuthTab("bearer");
-    }
-    if (d.paths && d.paths.length) {
-      var discList = document.getElementById("discover-paths");
-      if (!discList) {
-        discList = document.createElement("div");
-        discList.id = "discover-paths";
-        discList.style.cssText = "margin-top:8px;padding:7px 10px;background:#0d1117;border:1px solid #21262d;border-radius:6px;font-size:.76em;color:#8b949e;max-height:80px;overflow-y:auto;font-family:monospace";
-        document.getElementById("capture-status-box").after(discList);
-      }
-      discList.textContent = d.paths.slice(0,30).join("  ·  ") + (d.paths.length>30 ? "  …+" + (d.paths.length-30) + " more" : "");
-    }
-  }
-
-  // ── Stop button ──────────────────────────────────────────────────────────
-  document.getElementById("btn-stop-capture").addEventListener("click", function() {
-    if (_captureAbort) _captureAbort.abort();
-    lockStep1(false);
-    showCaptureStatus("Capture stopped.", "", "error");
-    document.getElementById("btn-stop-capture").style.display = "none";
-    document.getElementById("btn-playwright").disabled = false;
-  });
-
-  // ── Playwright live capture ──────────────────────────────────────────────
-  document.getElementById("btn-playwright").addEventListener("click", function() {
-    var target     = (document.getElementById("f-target").value    || "").trim();
-    var username   = (document.getElementById("cap-username").value || "").trim();
-    var password   = (document.getElementById("cap-password").value || "").trim();
-    var authEp     = (document.getElementById("cap-auth-ep").value  || "").trim();
-    var tokenField = (document.getElementById("cap-token-field").value || "").trim();
-    if (!target) { alert("Enter the target URL above first, then click Capture."); return; }
-
-    var hasLogin = username && password;
-    var loginLabel = hasLogin ? "Logging in as <b>" + username + "</b>…" : "Scanning for API endpoints…";
-
-    showCaptureStatus(
-      "&#129302; Headless Chromium is running in the background — no browser window will open.",
-      loginLabel + " This takes 15–30 seconds. <em>Do not edit the fields below until capture is complete.</em>",
-      "running"
-    );
-    lockStep1(true);
-    document.getElementById("btn-playwright").disabled = true;
-
-    _captureAbort = new AbortController();
-    var qs = "url=" + encodeURIComponent(target);
-    if (hasLogin) {
-      qs += "&username=" + encodeURIComponent(username)
-          + "&password=" + encodeURIComponent(password);
-      if (authEp)     qs += "&auth_endpoint=" + encodeURIComponent(authEp);
-      if (tokenField) qs += "&token_field="   + encodeURIComponent(tokenField);
-    }
-
-    fetch("/monitor/scan/capture?" + qs, { signal: _captureAbort.signal })
-      .then(function(r) { return r.json(); })
-      .then(function(d) {
-        lockStep1(false);
-        document.getElementById("btn-playwright").disabled = false;
-
-        if (d.error) {
-          showCaptureStatus("&#10060; Capture failed", d.error, "error");
-          return;
-        }
-
-        fillFromCapture(d);
-
-        var parts = [];
-        parts.push("<b>" + (d.total_paths||0) + " endpoints</b> discovered");
-        if (d.requests_intercepted > 0) parts.push(d.requests_intercepted + " browser requests captured");
-        if (d.token)                    parts.push("&#10003; Bearer token captured");
-        if (d.api_keys && d.api_keys.length) parts.push("&#10003; API key captured (" + d.api_keys[0].header + ")");
-        if (!d.token && hasLogin)       parts.push("&#9888; No token found — see login attempts below");
-
-        showCaptureStatus(
-          (d.token ? "&#10003;" : "&#9888;") + " Capture complete",
-          parts.join(" &nbsp;·&nbsp; ") + "<br><small style='color:#8b949e'>" + (d.note||"") + "</small>",
-          "done"
-        );
-
-        // Show login attempt audit trail
-        if (d.login_steps && d.login_steps.length) {
-          var stepsEl = document.getElementById("capture-login-steps");
-          stepsEl.style.display = "block";
-          stepsEl.textContent   = d.login_steps.join("\\n");
-        }
-
-        if (d.total_paths > 0 || d.token) {
-          setTimeout(function(){ gotoStep(2); }, 800);
-        }
-      })
-      .catch(function(err) {
-        lockStep1(false);
-        document.getElementById("btn-playwright").disabled = false;
-        if (err.name === "AbortError") return; // user clicked Stop
-        showCaptureStatus("&#10060; Network error", err.message, "error");
-      });
-  });
-
-  // Wizard nav buttons
-  document.getElementById("btn-next-1").addEventListener("click", function(){ gotoStep(2); });
-  document.getElementById("btn-back-2").addEventListener("click", function(){ gotoStep(1); });
-  document.getElementById("btn-next-2").addEventListener("click", function(){ gotoStep(3); });
-  document.getElementById("btn-back-3").addEventListener("click", function(){ gotoStep(2); });
-  document.getElementById("btn-next-3").addEventListener("click", function(){ gotoStep(4); });
-  document.getElementById("btn-back-4").addEventListener("click", function(){ gotoStep(3); });
-  // Step indicator clicks — free navigation within visited steps
-  document.querySelectorAll(".ws").forEach(function(ws) {
-    ws.addEventListener("click", function(){
-      var s = parseInt(ws.getAttribute("data-step"));
-      if (s <= _maxStep) gotoStep(s);   // allow any previously-reached step
-    });
-  });
-  // When a preset is selected, auto-advance if still on step 1
-  ["preset-vulnerable","preset-hardened","preset-gemini","preset-graphql","preset-external"].forEach(function(id){
-    var el = document.getElementById(id);
-    if(el) el.addEventListener("click", function(){ setTimeout(function(){ if(_currentStep===1) gotoStep(2); }, 120); });
-  });
-
-  document.getElementById("help-btn").addEventListener("click", function() { openHelp(null); });
-  document.getElementById("help-close").addEventListener("click", closeHelp);
-  document.getElementById("help-overlay").addEventListener("click", closeHelp);
-  document.getElementById("faq-search").addEventListener("input", function() { faqSearch(this.value); });
-  var faqBtns = document.querySelectorAll(".faq-q");
-  for (var i = 0; i < faqBtns.length; i++) {
-    (function(b) { b.addEventListener("click", function() { toggleFaq(b); }); })(faqBtns[i]);
-  }
-
-  document.getElementById("preset-vulnerable").addEventListener("click", function() { loadPreset("vulnerable"); });
-  document.getElementById("preset-hardened").addEventListener("click", function() { loadPreset("hardened"); });
-  document.getElementById("preset-gemini").addEventListener("click", function() { loadPreset("gemini"); });
-  document.getElementById("preset-graphql").addEventListener("click", function() { loadPreset("graphql"); });
-  document.getElementById("preset-external").addEventListener("click", function() { loadPreset("external"); });
-
-  var aptBtns = document.querySelectorAll(".api-type-btn");
-  for (var i = 0; i < aptBtns.length; i++) {
-    (function(btn) {
-      btn.addEventListener("click", function() { setApiType(btn.getAttribute("data-aptype")); });
-    })(aptBtns[i]);
-  }
-
-  var tabs = document.querySelectorAll(".auth-tab");
-  for (var i = 0; i < tabs.length; i++) {
-    (function(tab) {
-      tab.addEventListener("click", function() { setAuthTab(tab.getAttribute("data-auth")); });
-    })(tabs[i]);
-  }
-
-  document.getElementById("btn-discover").addEventListener("click", discoverSchema);
-  document.getElementById("btn-select-all").addEventListener("click", function() { toggleAll(true); });
-  document.getElementById("btn-clear-all").addEventListener("click", function() { toggleAll(false); });
-  document.getElementById("scan-btn").addEventListener("click", runScan);
-
-  document.getElementById("results").addEventListener("click", function(e) {
-    var btn = e.target;
-    while (btn && btn !== this) {
-      if (btn.classList && btn.classList.contains("js-save")) {
-        saveReport(btn.getAttribute("data-detail"));
-        return;
-      }
-      btn = btn.parentNode;
-    }
-  });
-});
-</script>
-</body>
-</html>"""
 
 
 @app.get("/scan-ui", response_class=HTMLResponse, include_in_schema=False)
-async def scan_ui():
-    return _SCAN_UI_HTML_V2
+async def scan_ui(request: Request):
+    return templates.TemplateResponse(request, "scanner.html")
 
 
 # ── report browser ─────────────────────────────────────────────────────────────
-_REPORTS_DIR = "/reports"
+_REPORTS_DIR = os.getenv("REPORTS_DIR") or (
+    "/reports" if os.path.isdir("/reports")
+    else os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "reports"))
 
 
 @app.get("/monitor/reports")
@@ -4911,7 +2214,7 @@ async def list_reports():
             "modified": os.path.getmtime(jf),
         }
         try:
-            with open(jf) as f:
+            with open(jf, encoding="utf-8") as f:
                 data = _json.load(f)
             info["target"]     = data.get("target", data.get("vulnerable_url", "—"))
             info["timestamp"]  = data.get("timestamp", "—")
@@ -4952,184 +2255,122 @@ async def delete_report(filename: str):
     return {"deleted": deleted}
 
 
+_REPORT_CSS = """
+@font-face { font-family: "Inter"; src: url("/static/fonts/inter.woff2") format("woff2"); font-weight: 100 900; }
+@font-face { font-family: "Fraunces"; src: url("/static/fonts/fraunces.woff2") format("woff2"); font-weight: 100 900; }
+@font-face { font-family: "JetBrains Mono"; src: url("/static/fonts/jetbrains-mono.woff2") format("woff2"); font-weight: 100 800; }
+:root {
+  --bg: #f1ebe1; --surf: #fbf8f2; --surf-alt: #f4eee4; --border: #ddd1bf; --border-strong: #c6b59d;
+  --text: #1b2a31; --text-muted: #66706f; --blue: #1f4a5b; --accent: #a64b25;
+  --green: #2b7660; --red: #b0303a; --yellow: #9a6d12; --orange: #b9592d;
+  --radius: 12px; --shadow: 0 1px 2px rgba(43,44,46,.06), 0 8px 24px rgba(43,44,46,.06);
+  --font-title: "Fraunces", Georgia, serif; --font-body: "Inter", system-ui, sans-serif; --font-mono: "JetBrains Mono", Consolas, monospace;
+  --header-bg: #1f4a5b; --header-text: #fbf8f2; --header-sub: #c9dbe1;
+}
+[data-theme="dark"] {
+  --bg: #0c1a20; --surf: #13262f; --surf-alt: #172d37; --border: #24414c; --border-strong: #335866;
+  --text: #efe8dc; --text-muted: #93a3a6; --blue: #6aa6b8; --accent: #d9733f;
+  --green: #5cbf9c; --red: #ef6b6b; --yellow: #e0b155; --orange: #e5814d;
+  --shadow: 0 2px 8px rgba(0,0,0,.25); --header-bg: #09151a; --header-text: #efe8dc; --header-sub: #93a3a6;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { font-family: var(--font-body); background: var(--bg); color: var(--text); line-height: 1.6; font-size: 15px; -webkit-font-smoothing: antialiased; }
+.toolbar { position: fixed; top: 16px; right: 20px; z-index: 10; display: flex; gap: 8px; }
+.theme-float-btn { background: var(--surf); border: 1px solid var(--border-strong); color: var(--text); padding: 7px 14px; border-radius: 8px; cursor: pointer; font: 600 .82em var(--font-body); box-shadow: var(--shadow); }
+.theme-float-btn:hover { border-color: var(--blue); color: var(--blue); }
+.header { background: var(--header-bg); color: var(--header-text); padding: 64px 24px 84px; text-align: center; position: relative; overflow: hidden; }
+.header::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 6px; background: linear-gradient(90deg, #a64b25, #d9733f 45%, #c9a27a); }
+.header .eyebrow { font-size: .72em; letter-spacing: .14em; text-transform: uppercase; color: var(--header-sub); font-weight: 700; margin-bottom: 10px; }
+.header h1 { font-family: var(--font-title); font-size: 2.5em; font-weight: 600; letter-spacing: -.02em; margin-bottom: 10px; line-height: 1.15; }
+.header p { color: var(--header-sub); font-size: .95em; word-break: break-word; }
+.detail-badge { background: #d9733f; color: #1a0d06; padding: 3px 12px; border-radius: 99px; font: 700 .32em var(--font-body); vertical-align: middle; margin-left: 10px; text-transform: uppercase; letter-spacing: .08em; }
+.container { max-width: 1120px; margin: 0 auto; padding: 0 20px 40px; }
+.cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-top: -48px; margin-bottom: 36px; position: relative; }
+.cards.three { grid-template-columns: repeat(3, 1fr); }
+@media (max-width: 760px) { .cards, .cards.three { grid-template-columns: 1fr 1fr; } .header h1 { font-size: 1.8em; } }
+.card { background: var(--surf); border: 1px solid var(--border); border-radius: var(--radius); padding: 22px 16px; text-align: center; box-shadow: var(--shadow); }
+.card .num { font-size: 2.2em; font-weight: 700; line-height: 1.1; letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
+.card .lbl { color: var(--text-muted); font-size: .78em; margin-top: 6px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; }
+.red { color: var(--red); } .green { color: var(--green); } .blue { color: var(--blue); } .yellow { color: var(--yellow); }
+.cat, .scenario { background: var(--surf); border: 1px solid var(--border); border-radius: var(--radius); margin-bottom: 20px; box-shadow: var(--shadow); overflow: hidden; }
+.cat-hdr, .sc-hdr { padding: 16px 22px; border-bottom: 1px solid var(--border); background: var(--surf-alt); display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
+.cat-hdr h2, .sc-hdr h2 { font-family: var(--font-title); font-size: 1.15em; font-weight: 600; }
+.badge { padding: 3px 11px; border-radius: 99px; font-size: .72em; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; border: 1px solid; }
+.bv { color: var(--red); border-color: color-mix(in srgb, var(--red) 35%, transparent); background: color-mix(in srgb, var(--red) 9%, transparent); }
+.bs { color: var(--green); border-color: color-mix(in srgb, var(--green) 35%, transparent); background: color-mix(in srgb, var(--green) 9%, transparent); }
+.sev-CRITICAL { color: var(--red); border-color: var(--red); background: color-mix(in srgb, var(--red) 10%, transparent); }
+.sev-HIGH { color: var(--orange); border-color: var(--orange); background: color-mix(in srgb, var(--orange) 10%, transparent); }
+.sev-MEDIUM { color: var(--yellow); border-color: var(--yellow); background: color-mix(in srgb, var(--yellow) 10%, transparent); }
+.sev-LOW { color: var(--blue); border-color: var(--blue); background: color-mix(in srgb, var(--blue) 10%, transparent); }
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; }
+th { background: var(--surf-alt); padding: 11px 18px; text-align: left; font-size: .72em; color: var(--text-muted); text-transform: uppercase; letter-spacing: .06em; border-bottom: 1px solid var(--border); }
+td { padding: 12px 18px; border-top: 1px solid var(--border); font-size: .88em; word-break: break-word; vertical-align: top; }
+code { background: var(--surf-alt); padding: 2px 6px; border-radius: 5px; font-size: .86em; font-family: var(--font-mono); }
+.vY { color: var(--red); font-weight: 700; white-space: nowrap; } .vN { color: var(--green); font-weight: 600; white-space: nowrap; }
+.sC { color: var(--red); font-weight: 600; } .sH { color: var(--orange); font-weight: 600; } .sM { color: var(--yellow); font-weight: 600; } .sL { color: var(--blue); font-weight: 600; }
+.cve-panel, .detail-section { padding: 20px 22px; border-top: 1px solid var(--border); background: var(--surf-alt); }
+.cve-panel h4, .fixes h5, .poc-block h5 { color: var(--text-muted); font-size: .74em; text-transform: uppercase; letter-spacing: .08em; margin-bottom: 10px; font-weight: 700; }
+.cve-row, .sc-footer { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.cve-row { margin-bottom: 12px; }
+.sc-footer { padding: 14px 22px; border-top: 1px solid var(--border); background: var(--surf-alt); }
+.cve-badge { background: var(--surf); border: 1px solid var(--border-strong); border-radius: 6px; padding: 3px 9px; font-size: .76em; font-family: var(--font-mono); color: var(--blue); text-decoration: none; }
+.cve-badge:hover { border-color: var(--blue); }
+.owasp-link { font-size: .82em; color: var(--blue); text-decoration: none; margin-left: auto; font-weight: 600; }
+.vuln-desc { font-size: .88em; color: var(--text-muted); margin-bottom: 12px; }
+.fixes ol, .poc-block ol { padding-left: 20px; } .fixes li, .poc-block li { font-size: .9em; padding: 2px 0; }
+.impact-block { margin-bottom: 18px; } .impact-block h4 { color: var(--accent); font-size: .78em; text-transform: uppercase; letter-spacing: .08em; margin-bottom: 8px; }
+.impact-block p { font-size: .9em; } .poc-block { margin-bottom: 18px; }
+.code-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 12px; }
+@media (max-width: 760px) { .code-grid { grid-template-columns: 1fr; } }
+.code-label { font-size: .7em; font-weight: 700; text-transform: uppercase; letter-spacing: .08em; padding: 5px 12px; display: inline-block; border-radius: 6px 6px 0 0; }
+.vuln-lbl { background: color-mix(in srgb, var(--red) 12%, transparent); color: var(--red); }
+.fix-lbl { background: color-mix(in srgb, var(--green) 12%, transparent); color: var(--green); }
+pre.code-pre { background: #13262f; color: #e9e2d6; border-radius: 0 var(--radius) var(--radius) var(--radius); padding: 14px 16px; font-size: .8em; font-family: var(--font-mono); overflow-x: auto; white-space: pre; line-height: 1.6; }
+.sc-body { display: grid; grid-template-columns: 1fr 1fr 1fr; }
+@media (max-width: 760px) { .sc-body { grid-template-columns: 1fr; } .sc-col { border-right: none !important; border-bottom: 1px solid var(--border); } }
+.sc-col { padding: 18px 20px; border-right: 1px solid var(--border); } .sc-col:last-child { border-right: none; }
+.col-label { font-size: .72em; font-weight: 700; text-transform: uppercase; letter-spacing: .08em; margin-bottom: 10px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.lbl-attack { color: var(--text-muted); } .lbl-vuln { color: var(--red); } .lbl-hard { color: var(--green); }
+.attack-code { display: block; background: var(--surf-alt); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; font-family: var(--font-mono); font-size: .8em; white-space: pre-wrap; word-break: break-all; }
+.result-status { font-weight: 800; font-size: 1.05em; margin-bottom: 6px; letter-spacing: .02em; }
+.status-vuln { color: var(--red); } .status-secure { color: var(--green); }
+.http-code { background: var(--surf-alt); padding: 1px 7px; border-radius: 5px; font-family: var(--font-mono); font-size: .95em; color: var(--text-muted); border: 1px solid var(--border); letter-spacing: 0; }
+.result-reason { font-size: .88em; color: var(--text-muted); }
+.footer { text-align: center; padding: 28px 20px 40px; color: var(--text-muted); font-size: .8em; }
+@media print {
+  .toolbar { display: none; } body { background: #fff; font-size: 12px; }
+  .header { padding: 28px; } .cards { margin-top: 16px; } .cat, .scenario, .card { box-shadow: none; break-inside: avoid; }
+}
+"""
+
+_REPORT_HEAD = (
+    '<meta name="viewport" content="width=device-width, initial-scale=1">'
+    '<script>(function(){var t="light";try{t=localStorage.getItem("mz-report-theme")||'
+    '(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light")}catch(e){}'
+    'document.documentElement.setAttribute("data-theme",t);})();</script>'
+)
+
+_REPORT_TOOLBAR = (
+    '<div class="toolbar">'
+    '<button class="theme-float-btn" onclick="window.print()">Print / PDF</button>'
+    '<button class="theme-float-btn" id="theme-float-btn" onclick="toggleReportTheme()">Theme</button></div>'
+    '<script>function toggleReportTheme(){var n=document.documentElement.getAttribute("data-theme")==="dark"?"light":"dark";'
+    'document.documentElement.setAttribute("data-theme",n);try{localStorage.setItem("mz-report-theme",n)}catch(e){}}</script>'
+)
+
+_REPORT_FOOTER = ('<div class="footer">Generated locally by MazAPI · OWASP API Security Top 10 (2023)'
+                  ' · CY384 API Security Project, University of Mines and Technology, Ghana</div>')
+
+
 def _build_report_html(req: "SaveReportRequest") -> str:
     from html import escape as _esc
-    _CSS = """
-    :root {
-      --bg: #090d16;
-      --surf: #111827;
-      --surf-alt: #1f293d;
-      --border: rgba(255, 255, 255, 0.08);
-      --border-glow: rgba(99, 102, 241, 0.4);
-      --text: #f3f4f6;
-      --text-muted: #9ca3af;
-      --blue: #6366f1;
-      --green: #10b981;
-      --red: #ef4444;
-      --yellow: #f59e0b;
-      --accent-dim: rgba(99, 102, 241, 0.08);
-      --radius: 12px;
-      --shadow: 0 4px 20px rgba(0, 0, 0, 0.35);
-      --font-title: 'Outfit', sans-serif;
-      --font-body: 'Inter', sans-serif;
-      --header-bg: linear-gradient(135deg, #1e1b4e 0%, #0f172a 100%);
-      --header-text: #ffffff;
-      --header-sub: #94a3b8;
-    }
-    [data-theme="light"] {
-      --bg: #f8fafc;
-      --surf: #ffffff;
-      --surf-alt: #f1f5f9;
-      --border: rgba(148, 163, 184, 0.2);
-      --border-glow: rgba(79, 70, 229, 0.3);
-      --text: #0f172a;
-      --text-muted: #64748b;
-      --blue: #4f46e5;
-      --green: #059669;
-      --red: #dc2626;
-      --yellow: #d97706;
-      --accent-dim: rgba(79, 70, 229, 0.06);
-      --shadow: 0 4px 20px rgba(149, 157, 165, 0.1);
-      --header-bg: linear-gradient(135deg, #e0e7ff 0%, #f1f5f9 100%);
-      --header-text: #1e1b4e;
-      --header-sub: #4f46e5;
-    }
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    body {
-      font-family: var(--font-body);
-      background: var(--bg);
-      color: var(--text);
-      line-height: 1.6;
-      transition: background 0.2s, color 0.2s;
-    }
-    .theme-float-btn {
-      position: fixed; top: 16px; right: 20px; z-index: 9999;
-      background: var(--surf-alt); border: 1px solid var(--border); color: var(--text);
-      padding: 6px 14px; border-radius: 20px; cursor: pointer; font-size: 0.85em; font-weight: 600;
-      box-shadow: var(--shadow); transition: all 0.18s; font-family: var(--font-body);
-    }
-    .theme-float-btn:hover { border-color: var(--blue); color: var(--blue); transform: translateY(-1px); }
-    .header {
-      background: var(--header-bg);
-      padding: 60px 20px; text-align: center; color: var(--header-text);
-      border-bottom: 1px solid var(--border);
-      transition: background 0.2s, color 0.2s;
-    }
-    .header h1 {
-      font-family: var(--font-title); font-size: 2.6em; font-weight: 800; margin-bottom: 12px;
-      letter-spacing: -0.02em;
-    }
-    .header p { color: var(--header-sub); font-size: 1em; font-weight: 500; }
-    .detail-badge {
-      background: rgba(99, 102, 241, 0.15); color: var(--blue); border: 1px solid rgba(99, 102, 241, 0.4);
-      padding: 4px 12px; border-radius: 20px; font-size: 0.45em; font-weight: 700;
-      vertical-align: middle; margin-left: 10px; text-transform: uppercase;
-      font-family: var(--font-body);
-    }
-    .container { max-width: 1200px; margin: 0 auto; padding: 40px 20px; }
-    .cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 20px; margin-top: -50px; margin-bottom: 40px; }
-    @media (max-width: 768px) {
-      .cards { grid-template-columns: 1fr 1fr; margin-top: -30px; }
-    }
-    .card {
-      background: var(--surf); border: 1px solid var(--border); border-radius: var(--radius);
-      padding: 24px 16px; text-align: center; box-shadow: var(--shadow);
-      transition: transform 0.2s, border-color 0.2s;
-    }
-    .card:hover { transform: translateY(-2px); border-color: var(--border-glow); }
-    .card .num { font-family: var(--font-title); font-size: 2.4em; font-weight: 800; line-height: 1.1; }
-    .card .lbl { color: var(--text-muted); font-size: 0.85em; margin-top: 6px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; }
-    .red { color: var(--red); }
-    .green { color: var(--green); }
-    .blue { color: var(--blue); }
-    .yellow { color: var(--yellow); }
-    
-    .cat {
-      background: var(--surf); border: 1px solid var(--border); border-radius: var(--radius);
-      margin-bottom: 24px; box-shadow: var(--shadow); overflow: hidden;
-    }
-    .cat-hdr {
-      padding: 18px 24px; border-bottom: 1px solid var(--border); background: var(--surf-alt);
-      display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;
-    }
-    .cat-hdr h2 { font-family: var(--font-title); font-size: 1.2em; font-weight: 700; color: var(--text); }
-    .badge { padding: 4px 12px; border-radius: 20px; font-size: 0.78em; font-weight: 700; }
-    .bv { background: rgba(239, 68, 68, 0.08); color: var(--red); border: 1px solid rgba(239, 68, 68, 0.3); }
-    .bs { background: rgba(16, 185, 129, 0.08); color: var(--green); border: 1px solid rgba(16, 185, 129, 0.3); }
-    
-    .sev-CRITICAL { background: rgba(239, 68, 68, 0.15); color: var(--red); border: 1px solid var(--red); }
-    .sev-HIGH { background: rgba(244, 63, 94, 0.15); color: var(--red); border: 1px solid var(--red); }
-    .sev-MEDIUM { background: rgba(245, 158, 11, 0.15); color: var(--yellow); border: 1px solid var(--yellow); }
-    .sev-LOW { background: rgba(99, 102, 241, 0.15); color: var(--blue); border: 1px solid var(--blue); }
-    
-    table { width: 100%; border-collapse: collapse; }
-    th {
-      background: var(--surf-alt); padding: 14px 18px; text-align: left;
-      font-size: 0.78em; color: var(--text-muted); text-transform: uppercase;
-      letter-spacing: 0.05em; border-bottom: 1px solid var(--border);
-    }
-    td { padding: 14px 18px; border-top: 1px solid var(--border); font-size: 0.9em; word-break: break-word; }
-    code {
-      background: var(--surf-alt); padding: 3px 6px; border-radius: 4px;
-      font-size: 0.88em; font-family: 'Fira Code', Consolas, monospace;
-    }
-    .vY { color: var(--red); font-weight: 700; white-space: nowrap; }
-    .vN { color: var(--green); font-weight: 600; white-space: nowrap; }
-    .sC { color: var(--red); }
-    .sH { color: var(--red); }
-    .sM { color: var(--yellow); }
-    .sL { color: var(--blue); }
-    
-    .cve-panel { padding: 24px; border-top: 1px solid var(--border); background: var(--surf-alt); }
-    .cve-panel h4 {
-      color: var(--text-muted); font-size: 0.8em; text-transform: uppercase;
-      letter-spacing: 0.08em; margin-bottom: 14px; font-weight: 700;
-    }
-    .cve-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; align-items: center; }
-    .cve-badge {
-      background: var(--surf); border: 1px solid var(--border); border-radius: 6px;
-      padding: 4px 10px; font-size: 0.8em; font-family: 'Fira Code', monospace; color: var(--blue);
-      text-decoration: none; transition: all 0.2s;
-    }
-    .cve-badge:hover { border-color: var(--blue); background: var(--accent-dim); }
-    .owasp-link { font-size: 0.82em; color: var(--text-muted); text-decoration: none; margin-left: auto; font-weight: 500; }
-    .owasp-link:hover { color: var(--blue); }
-    .vuln-desc { font-size: 0.88em; color: var(--text-muted); margin-bottom: 14px; line-height: 1.6; }
-    .fixes h5 { font-size: 0.85em; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); margin-bottom: 10px; font-weight: 700; }
-    .fixes ol { padding-left: 20px; }
-    .fixes li { font-size: 0.9em; color: var(--text); line-height: 1.65; padding: 3px 0; }
-    
-    .detail-section { padding: 24px; border-top: 2px solid var(--border); background: var(--surf-alt); }
-    .impact-block { margin-bottom: 20px; }
-    .impact-block h4 { color: var(--yellow); font-family: var(--font-title); font-size: 0.95em; text-transform: uppercase; letter-spacing: 0.07em; margin-bottom: 10px; }
-    .impact-block p { font-size: 0.9em; color: var(--text); line-height: 1.6; }
-    .poc-block { margin-bottom: 20px; }
-    .poc-block h5 { font-size: 0.85em; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); margin-bottom: 10px; font-weight: 700; }
-    .poc-block ol { padding-left: 20px; }
-    .poc-block li { font-size: 0.9em; color: var(--text); line-height: 1.65; padding: 3px 0; }
-    .code-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 14px; }
-    @media (max-width: 768px) {
-      .code-grid { grid-template-columns: 1fr; }
-    }
-    .code-label { font-size: 0.75em; font-weight: 700; text-transform: uppercase; letter-spacing: 0.07em; padding: 6px 12px; display: inline-block; border-radius: 4px 4px 0 0; }
-    .vuln-lbl { background: rgba(239, 68, 68, 0.08); color: var(--red); border: 1px solid rgba(239, 68, 68, 0.3); border-bottom: none; }
-    .fix-lbl { background: rgba(16, 185, 129, 0.08); color: var(--green); border: 1px solid rgba(16, 185, 129, 0.3); border-bottom: none; }
-    pre.code-pre {
-      background: var(--surf); border: 1px solid var(--border); border-radius: 0 var(--radius) var(--radius) var(--radius);
-      padding: 16px; font-size: 0.85em; font-family: 'Fira Code', Consolas, monospace; color: var(--text);
-      overflow-x: auto; white-space: pre; margin: 0; line-height: 1.6;
-    }
-    .footer {
-      text-align: center; padding: 40px 20px; color: var(--text-muted); font-size: 0.85em;
-      border-top: 1px solid var(--border); margin-top: 40px; font-weight: 500;
-    }
-
-    """
+    _CSS = _REPORT_CSS
 
     total_vuln = req.total_vulnerable
     total_tests = req.total_tests
     score = req.score
-    ts = req.timestamp or datetime.utcnow().strftime("%Y-%m-%d %H:%M UTC")
+    ts = req.timestamp or _utcnow().strftime("%Y-%m-%d %H:%M UTC")
 
     score_color = "green" if score >= 80 else "yellow" if score >= 50 else "red"
     detail_badge = '<span class="detail-badge">Detailed</span>' if req.detail == "detailed" else ""
@@ -5146,13 +2387,13 @@ def _build_report_html(req: "SaveReportRequest") -> str:
         rows = ""
         for t in cat.get("tests", []):
             rc = "vY" if t.get("vulnerable") else "vN"
-            sc = "s" + t.get("severity", "M")[0]
+            sc = "s" + (str(t.get("severity") or "M")[:1])
             rows += (
                 f"<tr><td>{_esc(t.get('test',''))}</td>"
                 f"<td><code>{_esc(t.get('request',''))}</code></td>"
                 f"<td>{_esc(t.get('expected',''))}</td>"
                 f"<td>{_esc(t.get('actual',''))}</td>"
-                f"<td class='{sc}'>{t.get('severity','')}</td>"
+                f"<td class='{sc}'>{_esc(str(t.get('severity','')))}</td>"
                 f"<td class='{rc}'>{'VULNERABLE' if t.get('vulnerable') else 'SECURE'}</td></tr>"
             )
 
@@ -5197,19 +2438,15 @@ def _build_report_html(req: "SaveReportRequest") -> str:
             f'<div class="cat-hdr"><h2>{_esc(cat.get("category",""))}</h2>'
             f'<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">{sev_badge}'
             f'<span class="badge {vuln_cls}">{vc}/{tot} Vulnerable</span></div></div>'
-            f'<table><tr><th>Test</th><th>Request</th><th>Expected</th><th>Actual</th><th>Severity</th><th>Result</th></tr>'
-            f'{rows}</table>{cve_html}{detail_html}</div>'
+            f'<div class="table-wrap"><table><tr><th>Test</th><th>Request</th><th>Expected</th><th>Actual</th><th>Severity</th><th>Result</th></tr>'
+            f'{rows}</table></div>{cve_html}{detail_html}</div>'
         )
 
     return (
         f'<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">'
-        f'<title>API Security Report</title>'
-        f'<link rel="preconnect" href="https://fonts.googleapis.com">'
-        f'<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>'
-        f'<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Outfit:wght@500;600;700;800&family=Fira+Code:wght@400;500&display=swap" rel="stylesheet">'
-        f'<style>{_CSS}</style></head><body>'
-        f'<button class="theme-float-btn" id="theme-float-btn" onclick="toggleReportTheme()">☀️ Light</button>'
-        f'<div class="header"><h1>API Security Test Report {detail_badge}</h1>'
+        f'<title>API Security Report · {_esc(req.target)}</title>'
+        f'{_REPORT_HEAD}<style>{_CSS}</style></head><body>{_REPORT_TOOLBAR}'
+        f'<div class="header"><div class="eyebrow">MazAPI scan report</div><h1>API Security Test Report {detail_badge}</h1>'
         f'<p>Target: {_esc(req.target)} &nbsp;|&nbsp; {_esc(ts)} &nbsp;|&nbsp; OWASP API Top 10:2023</p></div>'
         f'<div class="container">'
         f'<div class="cards">'
@@ -5218,23 +2455,7 @@ def _build_report_html(req: "SaveReportRequest") -> str:
         f'<div class="card"><div class="num green">{total_tests - total_vuln}</div><div class="lbl">Tests Passed</div></div>'
         f'<div class="card"><div class="num {score_color}">{score}%</div><div class="lbl">Security Score</div></div>'
         f'</div>{cats_html}</div>'
-        f'<div class="footer">CY384 API Security Project &nbsp;|&nbsp; University of Mines and Technology, Ghana &nbsp;|&nbsp; OWASP API Security Top 10:2023</div>'
-        f'<script>'
-        f'function toggleReportTheme() {{'
-        f'  var current = document.documentElement.getAttribute("data-theme") || "dark";'
-        f'  var next = current === "dark" ? "light" : "dark";'
-        f'  document.documentElement.setAttribute("data-theme", next);'
-        f'  localStorage.setItem("mazapiTheme", next);'
-        f'  var btn = document.getElementById("theme-float-btn");'
-        f'  if (btn) btn.textContent = next === "light" ? "🌙 Dark" : "☀️ Light";'
-        f'}}'
-        f'(function() {{'
-        f'  var theme = localStorage.getItem("mazapiTheme") || "dark";'
-        f'  document.documentElement.setAttribute("data-theme", theme);'
-        f'  var btn = document.getElementById("theme-float-btn");'
-        f'  if (btn) btn.textContent = theme === "light" ? "🌙 Dark" : "☀️ Light";'
-        f'}})();'
-        f'</script>'
+        f'{_REPORT_FOOTER}'
         f'</body></html>'
     )
 
@@ -5242,8 +2463,8 @@ def _build_report_html(req: "SaveReportRequest") -> str:
 @app.post("/monitor/save-report")
 async def save_report(req: SaveReportRequest):
     os.makedirs(_REPORTS_DIR, exist_ok=True)
-    ts_label = req.timestamp or datetime.utcnow().strftime("%Y-%m-%d %H:%M UTC")
-    ts_file  = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
+    ts_label = req.timestamp or _utcnow().strftime("%Y-%m-%d %H:%M UTC")
+    ts_file  = _utcnow().strftime("%Y%m%d_%H%M%S")
     slug = req.target.replace("http://", "").replace("https://", "").replace(":", "-").replace("/", "_").rstrip("_")
     suffix = "_detailed" if req.detail == "detailed" else ""
 
@@ -5254,13 +2475,13 @@ async def save_report(req: SaveReportRequest):
         "total_tests": req.total_tests, "total_vulnerable": req.total_vulnerable,
         "categories": req.categories,
     }
-    with open(os.path.join(_REPORTS_DIR, json_name), "w") as f:
+    with open(os.path.join(_REPORTS_DIR, json_name), "w", encoding="utf-8") as f:
         _json.dump(json_data, f, indent=2)
 
     html_name = f"report_{slug}_{ts_file}{suffix}.html"
     req.timestamp = ts_label
     html_content = _build_report_html(req)
-    with open(os.path.join(_REPORTS_DIR, html_name), "w") as f:
+    with open(os.path.join(_REPORTS_DIR, html_name), "w", encoding="utf-8") as f:
         f.write(html_content)
 
     return {"json_file": json_name, "html_file": html_name}
@@ -5269,8 +2490,8 @@ async def save_report(req: SaveReportRequest):
 # ── comparison endpoint ────────────────────────────────────────────────────────
 
 class CompareRequest(BaseModel):
-    vulnerable_url: str = "http://vulnerable-api:8000"
-    hardened_url: str = "http://hardened-api:8001"
+    vulnerable_url: str = VULN_URL
+    hardened_url: str = HARDENED_URL
 
 
 _CMP_DETAIL = {
@@ -5414,152 +2635,7 @@ def _build_comparison_html(rows: list, vuln_url: str, hard_url: str,
     improvement = hard_score - vuln_score
     imp_sign  = "+" if improvement > 0 else ""
     imp_color = "var(--green)" if improvement > 0 else "var(--red)" if improvement < 0 else "var(--yellow)"
-    _CSS = """
-    :root {
-      --bg: #090d16;
-      --surf: #111827;
-      --surf-alt: #1f293d;
-      --border: rgba(255, 255, 255, 0.08);
-      --border-glow: rgba(99, 102, 241, 0.4);
-      --text: #f3f4f6;
-      --text-muted: #9ca3af;
-      --blue: #6366f1;
-      --green: #10b981;
-      --red: #ef4444;
-      --yellow: #f59e0b;
-      --accent-dim: rgba(99, 102, 241, 0.08);
-      --radius: 12px;
-      --shadow: 0 4px 20px rgba(0, 0, 0, 0.35);
-      --font-title: 'Outfit', sans-serif;
-      --font-body: 'Inter', sans-serif;
-      --header-bg: linear-gradient(135deg, #1e1b4e 0%, #0f172a 100%);
-      --header-text: #ffffff;
-      --header-sub: #94a3b8;
-    }
-    [data-theme="light"] {
-      --bg: #f8fafc;
-      --surf: #ffffff;
-      --surf-alt: #f1f5f9;
-      --border: rgba(148, 163, 184, 0.2);
-      --border-glow: rgba(79, 70, 229, 0.3);
-      --text: #0f172a;
-      --text-muted: #64748b;
-      --blue: #4f46e5;
-      --green: #059669;
-      --red: #dc2626;
-      --yellow: #d97706;
-      --accent-dim: rgba(79, 70, 229, 0.06);
-      --shadow: 0 4px 20px rgba(149, 157, 165, 0.1);
-      --header-bg: linear-gradient(135deg, #e0e7ff 0%, #f1f5f9 100%);
-      --header-text: #1e1b4e;
-      --header-sub: #4f46e5;
-    }
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    body {
-      font-family: var(--font-body);
-      background: var(--bg);
-      color: var(--text);
-      line-height: 1.6;
-      transition: background 0.2s, color 0.2s;
-    }
-    .theme-float-btn {
-      position: fixed; top: 16px; right: 20px; z-index: 9999;
-      background: var(--surf-alt); border: 1px solid var(--border); color: var(--text);
-      padding: 6px 14px; border-radius: 20px; cursor: pointer; font-size: 0.85em; font-weight: 600;
-      box-shadow: var(--shadow); transition: all 0.18s; font-family: var(--font-body);
-    }
-    .theme-float-btn:hover { border-color: var(--blue); color: var(--blue); transform: translateY(-1px); }
-    .header {
-      background: var(--header-bg);
-      padding: 60px 20px; text-align: center; color: var(--header-text);
-      border-bottom: 1px solid var(--border);
-      transition: background 0.2s, color 0.2s;
-    }
-    .header h1 {
-      font-family: var(--font-title); font-size: 2.6em; font-weight: 800; margin-bottom: 12px;
-      letter-spacing: -0.02em;
-    }
-    .header p { color: var(--header-sub); font-size: 1em; font-weight: 500; }
-    .container { max-width: 1200px; margin: 0 auto; padding: 40px 20px; }
-    .cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; margin-top: -50px; margin-bottom: 40px; }
-    @media (max-width: 768px) {
-      .cards { grid-template-columns: 1fr; margin-top: -30px; }
-    }
-    .card {
-      background: var(--surf); border: 1px solid var(--border); border-radius: var(--radius);
-      padding: 24px 16px; text-align: center; box-shadow: var(--shadow);
-      transition: transform 0.2s, border-color 0.2s;
-    }
-    .card:hover { transform: translateY(-2px); border-color: var(--border-glow); }
-    .card .num { font-family: var(--font-title); font-size: 2.4em; font-weight: 800; line-height: 1.1; }
-    .card .lbl { color: var(--text-muted); font-size: 0.85em; margin-top: 6px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; }
-    .red { color: var(--red); }
-    .green { color: var(--green); }
-    
-    .scenario {
-      background: var(--surf); border: 1px solid var(--border); border-radius: var(--radius);
-      margin-bottom: 24px; box-shadow: var(--shadow); overflow: hidden;
-    }
-    .sc-hdr {
-      padding: 18px 24px; border-bottom: 1px solid var(--border); background: var(--surf-alt);
-      display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;
-    }
-    .sc-hdr h2 { font-family: var(--font-title); font-size: 1.2em; font-weight: 700; color: var(--text); }
-    .badge { padding: 4px 12px; border-radius: 20px; font-size: 0.78em; font-weight: 700; }
-    .sev-CRITICAL { background: rgba(239, 68, 68, 0.15); color: var(--red); border: 1px solid var(--red); }
-    .sev-HIGH { background: rgba(244, 63, 94, 0.15); color: var(--red); border: 1px solid var(--red); }
-    .sev-MEDIUM { background: rgba(245, 158, 11, 0.15); color: var(--yellow); border: 1px solid var(--yellow); }
-    .sev-LOW { background: rgba(99, 102, 241, 0.15); color: var(--blue); border: 1px solid var(--blue); }
-    
-    .sc-body { display: grid; grid-template-columns: 1fr 1fr 1fr; }
-    @media (max-width: 768px) {
-      .sc-body { grid-template-columns: 1fr; }
-    }
-    .sc-col { padding: 20px; border-right: 1px solid var(--border); }
-    @media (max-width: 768px) {
-      .sc-col { border-right: none; border-bottom: 1px solid var(--border); }
-      .sc-col:last-child { border-bottom: none; }
-    }
-    .sc-col:last-child { border-right: none; }
-    .col-label { font-size: 0.75em; font-weight: 700; text-transform: uppercase; letter-spacing: 0.07em; margin-bottom: 12px; }
-    .lbl-attack { color: var(--text-muted); }
-    .lbl-vuln { color: var(--red); }
-    .lbl-hard { color: var(--green); }
-    
-    .attack-code {
-      display: block; background: var(--surf-alt); border: 1px solid var(--border);
-      border-radius: 6px; padding: 12px; font-family: 'Fira Code', Consolas, monospace;
-      font-size: 0.85em; color: var(--text); white-space: pre-wrap; word-break: break-all;
-    }
-    .result-status { font-family: var(--font-title); font-weight: 800; font-size: 1.1em; margin-bottom: 8px; white-space: nowrap; }
-    .status-vuln { color: var(--red); }
-    .status-secure { color: var(--green); }
-    .http-code {
-      background: var(--surf-alt); padding: 3px 8px; border-radius: 4px;
-      font-family: 'Fira Code', monospace; font-size: 0.8em; margin-left: 8px; color: var(--text-muted);
-      border: 1px solid var(--border);
-    }
-    .result-reason { font-size: 0.9em; color: var(--text-muted); line-height: 1.65; }
-    
-    .sc-footer {
-      padding: 16px 20px; display: flex; flex-wrap: wrap; gap: 12px; align-items: center;
-      border-top: 1px solid var(--border); background: var(--surf-alt);
-    }
-    .cve-badge {
-      background: var(--surf); border: 1px solid var(--border); border-radius: 6px;
-      padding: 4px 10px; font-size: 0.8em; font-family: 'Fira Code', monospace; color: var(--blue);
-      text-decoration: none; transition: all 0.2s;
-    }
-    .cve-badge:hover { border-color: var(--blue); background: var(--accent-dim); }
-    .owasp-link { font-size: 0.82em; color: var(--text-muted); text-decoration: none; margin-left: auto; font-weight: 500; }
-    .owasp-link:hover { color: var(--blue); }
-    
-    .footer {
-      text-align: center; padding: 40px 20px; color: var(--text-muted); font-size: 0.85em;
-      border-top: 1px solid var(--border); margin-top: 40px; font-weight: 500;
-    }
-
-    """
+    _CSS = _REPORT_CSS
 
     scenarios_html = ""
     for row in rows:
@@ -5602,39 +2678,18 @@ def _build_comparison_html(rows: list, vuln_url: str, hard_url: str,
     return (
         '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">'
         '<title>Comparison Report</title>'
-        '<link rel="preconnect" href="https://fonts.googleapis.com">'
-        '<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>'
-        '<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Outfit:wght@500;600;700;800&family=Fira+Code:wght@400;500&display=swap" rel="stylesheet">'
-        f'<style>{_CSS}</style></head><body>'
-        '<button class="theme-float-btn" id="theme-float-btn" onclick="toggleReportTheme()">☀️ Light</button>'
-        '<div class="header"><h1>Vulnerability Comparison Report</h1>'
+        f'{_REPORT_HEAD}<style>{_CSS}</style></head><body>{_REPORT_TOOLBAR}'
+        '<div class="header"><div class="eyebrow">MazAPI comparison</div><h1>Vulnerable vs Hardened API</h1>'
         f'<p>Vulnerable: {_esc(vuln_url)} &nbsp;|&nbsp; Hardened: {_esc(hard_url)}'
         f' &nbsp;|&nbsp; {_esc(ts_label)}</p></div>'
         '<div class="container">'
-        '<div class="cards">'
+        '<div class="cards three">'
         f'<div class="card"><div class="num red">{vuln_score}%</div><div class="lbl">Vulnerable API Score</div></div>'
         f'<div class="card"><div class="num" style="color:{imp_color}">{imp_sign}{improvement}pp</div>'
         '<div class="lbl">Security Improvement</div></div>'
         f'<div class="card"><div class="num green">{hard_score}%</div><div class="lbl">Hardened API Score</div></div>'
         f'</div>{scenarios_html}</div>'
-        '<div class="footer">CY384 API Security Project &nbsp;|&nbsp; University of Mines and Technology, Ghana'
-        ' &nbsp;|&nbsp; OWASP API Security Top 10:2023</div>'
-        '<script>'
-        'function toggleReportTheme() {'
-        '  var current = document.documentElement.getAttribute("data-theme") || "dark";'
-        '  var next = current === "dark" ? "light" : "dark";'
-        '  document.documentElement.setAttribute("data-theme", next);'
-        '  localStorage.setItem("mazapiTheme", next);'
-        '  var btn = document.getElementById("theme-float-btn");'
-        '  if (btn) btn.textContent = next === "light" ? "🌙 Dark" : "☀️ Light";'
-        '}'
-        '(function() {'
-        '  var theme = localStorage.getItem("mazapiTheme") || "dark";'
-        '  document.documentElement.setAttribute("data-theme", theme);'
-        '  var btn = document.getElementById("theme-float-btn");'
-        '  if (btn) btn.textContent = theme === "light" ? "🌙 Dark" : "☀️ Light";'
-        '})();'
-        '</script>'
+        f'{_REPORT_FOOTER}'
         '</body></html>'
     )
 
@@ -5643,8 +2698,8 @@ def _build_comparison_html(rows: list, vuln_url: str, hard_url: str,
 async def run_comparison(req: CompareRequest):
     V = req.vulnerable_url.rstrip("/")
     H = req.hardened_url.rstrip("/")
-    ts_label = datetime.utcnow().strftime("%Y-%m-%d %H:%M UTC")
-    ts_file  = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
+    ts_label = _utcnow().strftime("%Y-%m-%d %H:%M UTC")
+    ts_file  = _utcnow().strftime("%Y%m%d_%H%M%S")
 
     _STEPS = [
         ("bola",  "API1:2023 — BOLA",                  "API1:2023 - Broken Object Level Authorization"),
@@ -5708,7 +2763,7 @@ async def run_comparison(req: CompareRequest):
     json_name = f"comparison_{ts_file}.json"
     html_name = f"comparison_{ts_file}.html"
 
-    with open(os.path.join(_REPORTS_DIR, json_name), "w") as f:
+    with open(os.path.join(_REPORTS_DIR, json_name), "w", encoding="utf-8") as f:
         _json.dump({
             "vulnerable_url": V,   "hardened_url":    H,
             "timestamp":      ts_label,
@@ -5717,7 +2772,7 @@ async def run_comparison(req: CompareRequest):
             "scenarios":      rows,
         }, f, indent=2)
 
-    with open(os.path.join(_REPORTS_DIR, html_name), "w") as f:
+    with open(os.path.join(_REPORTS_DIR, html_name), "w", encoding="utf-8") as f:
         f.write(_build_comparison_html(rows, V, H, vuln_score, hard_score, ts_label))
 
     return {
@@ -5731,372 +2786,6 @@ async def run_comparison(req: CompareRequest):
     }
 
 
-_SCAN_UI_HTML = """<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>MazAPI Scanner</title>
-<style>
-*{box-sizing:border-box;margin:0;padding:0}
-body{font-family:Arial,sans-serif;background:#0d1117;color:#c9d1d9;min-height:100vh}
-nav{background:#161b22;border-bottom:1px solid #30363d;padding:0 24px;display:flex;align-items:center;gap:16px;height:54px}
-nav .logo{color:#58a6ff;font-weight:700;font-size:1.1em}
-nav a{color:#8b949e;font-size:.85em;text-decoration:none}
-nav a:hover{color:#58a6ff}
-.wrap{max-width:980px;margin:0 auto;padding:32px 20px}
-h1{color:#58a6ff;font-size:1.5em;margin-bottom:6px}
-.sub{color:#8b949e;font-size:.87em;margin-bottom:28px}
-.card{background:#161b22;border:1px solid #30363d;border-radius:10px;padding:24px;margin-bottom:20px}
-.card h2{font-size:1em;color:#e6edf3;margin-bottom:16px}
-.row{display:grid;grid-template-columns:1fr 1fr;gap:14px}
-.field{margin-bottom:14px}
-.field label{display:block;font-size:.8em;color:#8b949e;margin-bottom:5px}
-.field input,.field textarea{width:100%;background:#0d1117;border:1px solid #30363d;border-radius:6px;color:#c9d1d9;padding:8px 10px;font-size:.87em}
-.field input:focus,.field textarea:focus{outline:none;border-color:#58a6ff}
-.hint{font-size:.77em;color:#8b949e;margin-top:4px}
-.btn{padding:10px 24px;border:none;border-radius:6px;cursor:pointer;font-size:.9em;font-weight:600}
-.btn-primary{background:#238636;color:#fff}.btn-primary:hover{background:#2ea043}
-.btn-primary:disabled{opacity:.5;cursor:not-allowed}
-.presets{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:18px}
-.preset{background:#21262d;border:1px solid #30363d;color:#c9d1d9;border-radius:6px;padding:5px 12px;cursor:pointer;font-size:.82em}
-.preset:hover{border-color:#58a6ff;color:#58a6ff}
-#status-bar{display:none;background:#161b22;border:1px solid #30363d;border-radius:8px;padding:14px 18px;margin-bottom:20px;font-size:.87em}
-.spinner{display:inline-block;width:14px;height:14px;border:2px solid #30363d;border-top-color:#58a6ff;border-radius:50%;animation:spin .7s linear infinite;vertical-align:middle;margin-right:8px}
-@keyframes spin{to{transform:rotate(360deg)}}
-#results{display:none}
-.score-row{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:20px}
-.scard{background:#161b22;border:1px solid #30363d;border-radius:10px;padding:18px;text-align:center}
-.scard .num{font-size:2em;font-weight:700}.scard .lbl{color:#8b949e;font-size:.82em;margin-top:4px}
-.red{color:#f85149}.green{color:#3fb950}.blue{color:#58a6ff}.yellow{color:#e3b341}
-.cat-block{background:#161b22;border:1px solid #30363d;border-radius:10px;margin-bottom:14px;overflow:hidden}
-.cat-hdr{padding:14px 18px;border-bottom:1px solid #30363d;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px}
-.cat-hdr h3{font-size:.95em;color:#e6edf3}
-.badge{padding:3px 10px;border-radius:12px;font-size:.78em;font-weight:700}
-.bv{background:rgba(248,81,73,.15);color:#f85149;border:1px solid #f85149}
-.bs{background:rgba(63,185,80,.15);color:#3fb950;border:1px solid #3fb950}
-.sev-CRITICAL{background:rgba(188,30,30,.2);color:#ff6b6b;border:1px solid #ff6b6b}
-.sev-HIGH{background:rgba(248,81,73,.15);color:#f85149;border:1px solid #f85149}
-.sev-MEDIUM{background:rgba(227,179,65,.15);color:#e3b341;border:1px solid #e3b341}
-table{width:100%;border-collapse:collapse}
-th{background:#0d1117;padding:10px 14px;text-align:left;font-size:.77em;color:#8b949e;text-transform:uppercase}
-td{padding:10px 14px;border-top:1px solid #21262d;font-size:.84em;word-break:break-word}
-code{background:#0d1117;padding:2px 6px;border-radius:4px;font-size:.85em}
-.vY{color:#f85149;font-weight:700;white-space:nowrap}.vN{color:#3fb950;white-space:nowrap}
-.cve-panel{padding:16px 18px;border-top:1px solid #21262d;background:#0d1117}
-.cve-panel h4{color:#8b949e;font-size:.77em;text-transform:uppercase;letter-spacing:.07em;margin-bottom:10px}
-.cve-row{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;align-items:center}
-.cve-badge{background:#161b22;border:1px solid #30363d;border-radius:6px;padding:3px 9px;font-size:.78em;font-family:monospace;color:#58a6ff;text-decoration:none}
-.cve-badge:hover{border-color:#58a6ff}
-.owasp-link{font-size:.8em;color:#8b949e;text-decoration:none;margin-left:auto}
-.owasp-link:hover{color:#58a6ff}
-.vuln-desc{font-size:.84em;color:#8b949e;margin-bottom:10px;line-height:1.5}
-.fixes ol{padding-left:16px}
-.fixes li{font-size:.83em;color:#c9d1d9;line-height:1.6;padding:2px 0}
-.export-bar{display:flex;align-items:center;gap:10px;background:#161b22;border:1px solid #30363d;border-radius:8px;padding:12px 16px;margin-top:14px;flex-wrap:wrap}
-.btn-save{padding:7px 14px;border:1px solid;border-radius:6px;font-size:.82em;font-weight:600;cursor:pointer;transition:background .15s}
-.btn-save-brief{background:rgba(63,185,80,.12);color:#3fb950;border-color:rgba(63,185,80,.4)}
-.btn-save-brief:hover{background:rgba(63,185,80,.25)}
-.btn-save-detail{background:rgba(88,166,255,.12);color:#58a6ff;border-color:rgba(88,166,255,.4)}
-.btn-save-detail:hover{background:rgba(88,166,255,.25)}
-</style>
-</head>
-<body>
-<nav>
-  <span class="logo">MazAPI Scanner</span>
-  <a href="/dashboard">Monitor</a>
-  <a href="http://localhost:8000/ui" target="_blank">ShopApp Demo</a>
-  <a href="http://localhost:8000/docs" target="_blank">API Docs</a>
-</nav>
-<div class="wrap">
-  <h1>MazAPI Scanner</h1>
-  <p class="sub">Multi-standard API vulnerability scanner — OWASP API Top 10, MITRE ATT&amp;CK, CWE. No source code needed.</p>
-
-  <!-- Presets -->
-  <div class="presets">
-    <span style="font-size:.82em;color:#8b949e;align-self:center">Quick presets:</span>
-    <button class="preset" onclick="loadPreset('vulnerable')">Vulnerable API (lab)</button>
-    <button class="preset" onclick="loadPreset('hardened')">Hardened API (lab)</button>
-    <button class="preset" onclick="loadPreset('monitoring')">Monitoring proxy (lab)</button>
-  </div>
-  <p style="font-size:.79em;color:#8b949e;margin-bottom:18px">
-    The scan runs server-side from inside the monitoring container. To scan lab services use the Docker container names above (e.g. <code>http://vulnerable-api:8000</code>). External APIs (e.g. <code>https://api.example.com</code>) are reachable directly.
-  </p>
-
-  <div class="card">
-    <h2>Scan Configuration</h2>
-    <div class="field">
-      <label>Target Base URL *</label>
-      <input id="f-target" type="url" placeholder="https://api.example.com or http://localhost:8000">
-    </div>
-    <div class="row">
-      <div class="field">
-        <label>Auth Endpoint</label>
-        <input id="f-auth-ep" type="text" value="/auth/login">
-        <span class="hint">POST endpoint that returns a token</span>
-      </div>
-      <div class="field">
-        <label>Token Field</label>
-        <input id="f-token-field" type="text" value="access_token">
-        <span class="hint">JSON key in the login response</span>
-      </div>
-    </div>
-    <div class="field">
-      <label>Auth Body (JSON)</label>
-      <textarea id="f-auth-body" rows="2" placeholder='{"username": "alice", "password": "alice123"}'></textarea>
-      <span class="hint">Leave blank to skip authenticated probes (BOLA, mass assignment, rate-limit)</span>
-    </div>
-    <div class="row">
-      <div class="field">
-        <label>BOLA Path Template</label>
-        <input id="f-bola" type="text" value="/users/{id}">
-        <span class="hint">Use {id} as the object ID placeholder</span>
-      </div>
-      <div class="field">
-        <label>Update Path (for mass-assignment)</label>
-        <input id="f-update" type="text" value="/users/1">
-        <span class="hint">PUT endpoint that updates a user object</span>
-      </div>
-    </div>
-    <div class="field">
-      <label>Protected Admin Path (for JWT forge test)</label>
-      <input id="f-protected" type="text" value="/admin/users">
-    </div>
-    <button class="btn btn-primary" id="scan-btn" onclick="runScan()">Run Scan</button>
-  </div>
-
-  <div id="status-bar">
-    <span class="spinner"></span>
-    <span id="status-msg">Scanning — this may take 15–30 seconds...</span>
-  </div>
-
-  <div id="results"></div>
-</div>
-
-<script>
-const CVE_DB = {
-  "API1:2023 - Broken Object Level Authorization": {
-    cves: ["CVE-2019-14234","CVE-2020-7927","CVE-2021-21302"],
-    owasp_ref: "https://owasp.org/API-Security/editions/2023/en/0xa1-broken-object-level-authorization/",
-    severity: "HIGH",
-    description: "The API retrieves data based on a client-supplied identifier without verifying that the requesting user is authorised to access that specific object.",
-    fixes: [
-      "Verify ownership on every request: check current_user.id == resource.owner_id before returning data.",
-      "Use unpredictable UUIDs instead of sequential integer IDs to reduce guessability.",
-      "Apply an authorization middleware/dependency that enforces ownership rather than repeating checks per endpoint.",
-      "Write integration tests that log in as User A and attempt to access User B's resources — expect 403."
-    ]
-  },
-  "API2:2023 - Broken Authentication": {
-    cves: ["CVE-2018-1000531","CVE-2022-21449","CVE-2021-27958"],
-    owasp_ref: "https://owasp.org/API-Security/editions/2023/en/0xa2-broken-authentication/",
-    severity: "CRITICAL",
-    description: "Authentication mechanisms are implemented incorrectly, allowing attackers to forge tokens, brute-force credentials, or bypass authentication entirely.",
-    fixes: [
-      "Load JWT secrets from environment variables — never hard-code them in source code.",
-      "Always set an expiry claim (exp) in JWTs; 15–30 minutes is typical for access tokens.",
-      "Rate-limit login endpoints to 5 attempts per minute per IP and implement account lockout.",
-      "Use a well-audited library and verify the alg header to prevent algorithm confusion attacks."
-    ]
-  },
-  "API3:2023 - Broken Object Property Level Authorization": {
-    cves: ["CVE-2012-2676","CVE-2022-32532","CVE-2021-41079"],
-    owasp_ref: "https://owasp.org/API-Security/editions/2023/en/0xa3-broken-object-property-level-authorization/",
-    severity: "HIGH",
-    description: "The API accepts more fields than intended, allowing clients to modify properties they should never control — such as role or balance.",
-    fixes: [
-      "Define strict input schemas that explicitly list allowed fields.",
-      "Never pass user input directly to ORM .update() calls — always use an allowlist.",
-      "Treat privilege fields (role, is_admin, balance) as server-controlled.",
-      "Return a separate response schema that omits sensitive fields like password hash."
-    ]
-  },
-  "API4:2023 - Unrestricted Resource Consumption": {
-    cves: ["CVE-2019-11324","CVE-2020-26258","CVE-2021-25742"],
-    owasp_ref: "https://owasp.org/API-Security/editions/2023/en/0xa4-unrestricted-resource-consumption/",
-    severity: "MEDIUM",
-    description: "The API does not limit the rate or volume of requests, enabling brute-force attacks, credential stuffing, and denial-of-service.",
-    fixes: [
-      "Apply per-IP rate limiting on authentication endpoints.",
-      "Apply per-user rate limiting on resource endpoints to prevent data scraping.",
-      "Set maximum request body sizes and reject oversized payloads early.",
-      "Implement exponential backoff or temporary IP bans after repeated failures."
-    ]
-  },
-  "API5:2023 - Broken Function Level Authorization": {
-    cves: ["CVE-2021-41773","CVE-2022-22947","CVE-2020-14882"],
-    owasp_ref: "https://owasp.org/API-Security/editions/2023/en/0xa5-broken-function-level-authorization/",
-    severity: "HIGH",
-    description: "Administrative or privileged endpoints are accessible to regular users because the API checks authentication but not the user's role or permissions.",
-    fixes: [
-      "Default to deny — every endpoint must explicitly declare the required role/permission.",
-      "Use a shared authorization dependency/guard that verifies role on every admin route.",
-      "Keep admin functionality on a separate service or subdomain with network-level controls.",
-      "Audit all routes regularly to ensure no admin path is reachable without explicit role validation."
-    ]
-  },
-  "API8:2023 - Security Misconfiguration": {
-    cves: ["CVE-2021-44228","CVE-2020-1938","CVE-2019-0232"],
-    owasp_ref: "https://owasp.org/API-Security/editions/2023/en/0xa8-security-misconfiguration/",
-    severity: "MEDIUM",
-    description: "The API exposes sensitive information through debug endpoints, verbose error messages, permissive CORS, or publicly accessible API documentation.",
-    fixes: [
-      "Remove all debug/development endpoints before deploying to production.",
-      "Configure CORS to allow only known, trusted origins; never use wildcard (*) with credentialed requests.",
-      "Return generic error messages — never reveal whether a username exists or a password is wrong.",
-      "Disable interactive API documentation (Swagger UI, ReDoc) in production environments."
-    ]
-  }
-};
-
-let _lastScan = null;
-
-// Scan runs server-side inside the monitoring Docker container.
-// Internal services must use Docker container names, not localhost.
-const PRESETS = {
-  vulnerable: { target: 'http://vulnerable-api:8000', auth: '{"username":"alice","password":"alice123"}' },
-  hardened:   { target: 'http://hardened-api:8001',   auth: '{"username":"alice","password":"alice123"}' },
-  monitoring: { target: 'http://monitoring:9000',      auth: '{"username":"alice","password":"alice123"}' },
-};
-
-function loadPreset(name) {
-  const p = PRESETS[name];
-  document.getElementById('f-target').value = p.target;
-  document.getElementById('f-auth-body').value = p.auth;
-}
-
-async function runScan() {
-  const target = document.getElementById('f-target').value.trim();
-  if (!target) return alert('Enter a target URL');
-
-  let authBody = null;
-  const raw = document.getElementById('f-auth-body').value.trim();
-  if (raw) {
-    try { authBody = JSON.parse(raw); } catch(e) { return alert('Auth body must be valid JSON'); }
-  }
-
-  document.getElementById('scan-btn').disabled = true;
-  document.getElementById('status-bar').style.display = 'block';
-  document.getElementById('results').style.display = 'none';
-
-  const payload = {
-    target,
-    auth_endpoint: document.getElementById('f-auth-ep').value,
-    auth_body: authBody,
-    token_field: document.getElementById('f-token-field').value,
-    bola_path: document.getElementById('f-bola').value,
-    update_path: document.getElementById('f-update').value,
-    protected_path: document.getElementById('f-protected').value,
-  };
-
-  try {
-    const r = await fetch('/monitor/scan', {
-      method: 'POST',
-      headers: {'Content-Type':'application/json'},
-      body: JSON.stringify(payload)
-    });
-    if (!r.ok) throw new Error(await r.text());
-    const data = await r.json();
-    _lastScan = data;
-    renderResults(data);
-  } catch(e) {
-    document.getElementById('status-bar').innerHTML = '<span style="color:#f85149">Error: ' + e.message + '</span>';
-  } finally {
-    document.getElementById('scan-btn').disabled = false;
-  }
-}
-
-function renderResults(data) {
-  document.getElementById('status-bar').style.display = 'none';
-  const el = document.getElementById('results');
-  el.style.display = 'block';
-  const scoreColor = data.score >= 80 ? 'green' : data.score >= 50 ? 'yellow' : 'red';
-
-  let html = `
-    <div class="score-row">
-      <div class="scard"><div class="num ${scoreColor}">${data.score}%</div><div class="lbl">Security Score</div></div>
-      <div class="scard"><div class="num blue">${data.total_tests}</div><div class="lbl">Tests Run</div></div>
-      <div class="scard"><div class="num red">${data.total_vulnerable}</div><div class="lbl">Vulnerable</div></div>
-      <div class="scard"><div class="num green">${data.total_tests - data.total_vulnerable}</div><div class="lbl">Passed</div></div>
-    </div>
-    <p style="color:#8b949e;font-size:.83em;margin-bottom:16px">Target: <code>${data.target}</code> &nbsp;|&nbsp; ${data.timestamp}</p>
-  `;
-
-  for (const cat of data.categories) {
-    const cve = CVE_DB[cat.category] || null;
-    const vuln = cat.vulnerable_count > 0;
-    html += `
-    <div class="cat-block">
-      <div class="cat-hdr">
-        <h3>${cat.category}</h3>
-        <div style="display:flex;gap:8px;flex-wrap:wrap">
-          ${cve ? `<span class="badge sev-${cve.severity}">${cve.severity}</span>` : ''}
-          <span class="badge ${vuln ? 'bv' : 'bs'}">${cat.vulnerable_count}/${cat.total} Vulnerable</span>
-        </div>
-      </div>
-      <table>
-        <tr><th>Test</th><th>Request</th><th>Expected</th><th>Actual</th><th>Result</th></tr>
-        ${cat.tests.map(t => `
-        <tr>
-          <td>${t.test}</td>
-          <td><code>${t.request}</code></td>
-          <td>${t.expected}</td>
-          <td>${t.actual}</td>
-          <td class="${t.vulnerable ? 'vY' : 'vN'}">${t.vulnerable ? 'VULNERABLE' : 'SECURE'}</td>
-        </tr>`).join('')}
-      </table>
-      ${cve ? `
-      <div class="cve-panel">
-        <h4>CVE References &amp; Remediation</h4>
-        <div class="cve-row">
-          ${cve.cves.map(id => `<a class="cve-badge" href="https://nvd.nist.gov/vuln/detail/${id}" target="_blank">${id}</a>`).join('')}
-          <a class="owasp-link" href="${cve.owasp_ref}" target="_blank">OWASP Reference &rarr;</a>
-        </div>
-        <p class="vuln-desc">${cve.description}</p>
-        <div class="fixes"><ol>${cve.fixes.map(f => `<li>${f}</li>`).join('')}</ol></div>
-      </div>` : ''}
-    </div>`;
-  }
-
-  el.innerHTML = html + `
-  <div class="export-bar">
-    <span style="font-size:.82em;color:#8b949e;white-space:nowrap">Save as report:</span>
-    <button class="btn-save btn-save-brief" onclick="saveReport('brief')">Brief Report</button>
-    <button class="btn-save btn-save-detail" onclick="saveReport('detailed')">Detailed Report</button>
-    <span id="save-msg" style="font-size:.82em;margin-left:4px"></span>
-  </div>`;
-}
-
-async function saveReport(detail) {
-  if (!_lastScan) return;
-  const msg = document.getElementById('save-msg');
-  msg.style.color = '#8b949e';
-  msg.textContent = 'Saving…';
-  try {
-    const r = await fetch('/monitor/save-report', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({
-        target: _lastScan.target,
-        timestamp: _lastScan.timestamp,
-        score: _lastScan.score,
-        total_tests: _lastScan.total_tests,
-        total_vulnerable: _lastScan.total_vulnerable,
-        categories: _lastScan.categories,
-        detail,
-      })
-    });
-    if (!r.ok) throw new Error(await r.text());
-    const res = await r.json();
-    msg.innerHTML = `Saved! <a href="/monitor/reports/${res.html_file}" target="_blank" style="color:#58a6ff;font-weight:600">View Report &rarr;</a>`;
-  } catch(e) {
-    msg.style.color = '#f85149';
-    msg.textContent = 'Error: ' + e.message;
-  }
-}
-</script>
-</body>
-</html>"""
 
 
 @app.post("/monitor/reset-logs")
@@ -6107,22 +2796,23 @@ async def reset_logs():
     return {"reset": True}
 
 
-@app.get("/monitor/health")
-async def health():
-    result: dict = {"monitoring": {"status": "up", "url": "localhost:9000"}}
-    checks = [("vulnerable-api", "http://vulnerable-api:8000"),
-              ("hardened-api",   "http://hardened-api:8001")]
-    async with httpx.AsyncClient(timeout=4) as client:
-        for name, base in checks:
-            try:
-                r = await client.get(base + "/health")
-                result[name] = {
-                    "status":      "up" if r.status_code < 500 else "degraded",
-                    "status_code": r.status_code,
-                    "url":         base,
-                }
-            except Exception as exc:
-                result[name] = {"status": "down", "url": base, "error": str(exc)[:80]}
+@app.get("/monitor/services")
+async def services():
+    """Health of every service in the lab stack — drives the console's status panel."""
+    result: dict = {"monitoring": {"status": "up", "label": "Monitor proxy", "url": "localhost:9000"}}
+    checks = [("vulnerable-api", "Vulnerable API", VULN_URL),
+              ("hardened-api",   "Hardened API",   HARDENED_URL)]
+
+    async def probe(name: str, label: str, base: str):
+        try:
+            r = await _http().get(base + "/health", timeout=3)
+            return name, {"status": "up" if r.status_code < 500 else "degraded", "label": label,
+                          "status_code": r.status_code, "url": base}
+        except Exception as exc:
+            return name, {"status": "down", "label": label, "url": base, "error": str(exc)[:80]}
+
+    for name, info in await asyncio.gather(*(probe(*c) for c in checks)):
+        result[name] = info
     return result
 
 
@@ -6137,7 +2827,7 @@ async def toggle_blocking(req: Request):
     return {"inline_blocking_enabled": _INLINE_BLOCKING_ENABLED}
 
 @app.get("/api/export-openapi")
-async def export_openapi():
+async def export_traffic_openapi():
     """Synthesize an OpenAPI 3.0 specification from captured traffic logs."""
     paths = {}
     async with aiosqlite.connect(DB_PATH) as db:
@@ -6181,7 +2871,7 @@ async def export_bom():
 
     bom = {
         "bom_version": "1.0.0",
-        "timestamp": datetime.utcnow().isoformat() + "Z",
+        "timestamp": _utcnow().isoformat() + "Z",
         "framework": "MazAPI Unified Security Ecosystem",
         "api_bom": {
             "total_mapped_endpoints": len(endpoints),
@@ -6241,10 +2931,10 @@ async def comparison_workbench():
 
 
 # ── transparent proxy (catch-all — AFTER all specific routes) ─────────────────
-@app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH"])
+@app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"])
 async def proxy(request: Request, path: str):
     x_target   = request.headers.get("x-target", "").lower()
-    upstream   = "http://hardened-api:8001" if x_target == "hardened" else UPSTREAM
+    upstream   = HARDENED_URL if x_target == "hardened" else UPSTREAM
     url        = f"{upstream}/{path}"
     if request.url.query:
         url += f"?{request.url.query}"
@@ -6271,19 +2961,18 @@ async def proxy(request: Request, path: str):
             pass
 
     t0 = time.perf_counter()
-    async with httpx.AsyncClient(timeout=15) as client:
-        try:
-            up = await client.request(request.method, url, headers=fwd_headers, content=body)
-            status, content = up.status_code, up.content
-            resp_headers    = dict(up.headers)
-        except Exception:
-            status, content = 502, b'{"detail":"Upstream unavailable"}'
-            resp_headers    = {"content-type": "application/json"}
+    try:
+        up = await _http().request(request.method, url, headers=fwd_headers, content=body)
+        status, content = up.status_code, up.content
+        resp_headers    = dict(up.headers)
+    except Exception:
+        status, content = 502, b'{"detail":"Upstream unavailable"}'
+        resp_headers    = {"content-type": "application/json"}
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
 
     rec = {
-        "timestamp":        datetime.utcnow().strftime("%H:%M:%S"),
+        "timestamp":        _utcnow().strftime("%H:%M:%S"),
         "method":           request.method,
         "path":             f"/{path}",
         "status_code":      status,
@@ -6313,4 +3002,5 @@ async def proxy(request: Request, path: str):
 
     resp_headers.pop("content-encoding", None)
     resp_headers.pop("transfer-encoding", None)
+    resp_headers.pop("content-length", None)
     return Response(content=content, status_code=status, headers=resp_headers)

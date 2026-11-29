@@ -1,778 +1,166 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="dark">
+<html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>MazAPI — Interactive Security Platform Comparison Workbench</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700&family=Fira+Code:wght@400;500&display=swap" rel="stylesheet">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Feature matrix · MazAPI</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 34 34'%3E%3Crect width='34' height='34' rx='10' fill='%231f4a5b'/%3E%3Cpath d='M9 22V11.5l8 7 8-7V22' fill='none' stroke='%23f4eee4' stroke-width='2.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M7 27c2 0 2-1.6 4-1.6s2 1.6 4 1.6 2-1.6 4-1.6 2 1.6 4 1.6 2-1.6 4-1.6' fill='none' stroke='%23d9733f' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E">
+<script>(function(){var t="light";try{var p=JSON.parse(localStorage.getItem("mz-theme")||'"system"');t=p==="system"?(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light"):p;}catch(e){}document.documentElement.setAttribute("data-theme",t);})();</script>
 <style>
+/* Self-contained: this page is also served by the lab APIs on :8000 / :8001, which have no /static. */
+@font-face { font-family: "Inter"; src: url("/static/fonts/inter.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
+@font-face { font-family: "Fraunces"; src: url("/static/fonts/fraunces.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
+@font-face { font-family: "JetBrains Mono"; src: url("/static/fonts/jetbrains-mono.woff2") format("woff2"); font-weight: 100 800; font-display: swap; }
 :root {
-  --bg: #070b13;
-  --surf: #0e1424;
-  --surf-elevated: #171e35;
-  --border: rgba(255, 255, 255, 0.08);
-  --border-glow: rgba(99, 102, 241, 0.35);
-  --text: #f3f4f6;
-  --muted: #9ca3af;
-  --emerald: #10b981;
-  --emerald-bg: rgba(16, 185, 129, 0.15);
-  --indigo: #6366f1;
-  --indigo-bg: rgba(99, 102, 241, 0.15);
-  --rose: #f43f5e;
-  --rose-bg: rgba(244, 63, 94, 0.15);
-  --amber: #f59e0b;
-  --amber-bg: rgba(245, 158, 11, 0.15);
-  --radius: 16px;
-  --shadow-glass: 0 12px 40px 0 rgba(0, 0, 0, 0.45);
-  --glass-blur: blur(16px) saturate(180%);
-}
-
-* { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Inter', sans-serif; }
-
-body {
-  background: var(--bg);
-  color: var(--text);
-  min-height: 100vh;
-  padding: 32px 24px;
-  background-image: 
-    radial-gradient(circle at 10% 20%, rgba(99, 102, 241, 0.12) 0%, transparent 40%),
-    radial-gradient(circle at 90% 80%, rgba(16, 185, 129, 0.12) 0%, transparent 40%);
-}
-
-.container {
-  max-width: 1440px;
-  margin: 0 auto;
-}
-
-header {
-  margin-bottom: 32px;
-  text-align: center;
-}
-
-.brand-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  background: var(--emerald-bg);
-  color: var(--emerald);
-  border: 1px solid rgba(16, 185, 129, 0.3);
-  padding: 6px 14px;
-  border-radius: 99px;
-  font-size: 0.85rem;
-  font-weight: 600;
-  letter-spacing: 0.5px;
-  text-transform: uppercase;
-  margin-bottom: 12px;
-}
-
-h1 {
-  font-family: 'Outfit', sans-serif;
-  font-size: 2.5rem;
-  font-weight: 800;
-  background: linear-gradient(135deg, #ffffff 0%, #a5b4fc 100%);
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  margin-bottom: 8px;
-}
-
-p.subtitle {
-  color: var(--muted);
-  font-size: 1.05rem;
-  max-width: 760px;
-  margin: 0 auto;
-}
-
-/* Controls Bar */
-.controls-bar {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 16px;
-  margin-bottom: 24px;
-  flex-wrap: wrap;
-  background: var(--surf);
-  padding: 16px 20px;
-  border-radius: var(--radius);
-  border: 1px solid var(--border);
-  backdrop-filter: var(--glass-blur);
-}
-
-.search-input {
-  background: var(--bg);
-  border: 1px solid var(--border);
-  color: var(--text);
-  padding: 10px 16px;
-  border-radius: 10px;
-  font-size: 0.95rem;
-  width: 300px;
-  transition: all 0.2s ease;
-}
-
-.search-input:focus {
-  outline: none;
-  border-color: var(--indigo);
-  box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.2);
-}
-
-.legend {
-  display: flex;
-  gap: 16px;
-  font-size: 0.85rem;
-}
-
-.legend-item {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 4px 10px;
-  border-radius: 6px;
-  font-size: 0.8rem;
-  font-weight: 600;
-  cursor: pointer;
-  transition: all 0.2s ease;
-  user-select: none;
-  position: relative;
-}
-
-.badge-yes { background: var(--emerald-bg); color: var(--emerald); border: 1px solid rgba(16, 185, 129, 0.3); }
-.badge-partial { background: var(--amber-bg); color: var(--amber); border: 1px solid rgba(245, 158, 11, 0.3); }
-.badge-no { background: var(--rose-bg); color: var(--rose); border: 1px solid rgba(244, 63, 94, 0.3); }
-.badge-mazapi { background: linear-gradient(135deg, #059669 0%, #10b981 100%); color: #ffffff; font-weight: 700; }
-
-.badge:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 4px 12px rgba(0,0,0,0.3);
-}
-
-/* Comparison Table Container */
-.table-wrapper {
-  background: var(--surf);
-  border-radius: var(--radius);
-  border: 1px solid var(--border);
-  overflow-x: auto;
-  box-shadow: var(--shadow-glass);
-  backdrop-filter: var(--glass-blur);
-  position: relative;
-}
-
-table {
-  width: 100%;
-  border-collapse: collapse;
-  text-align: left;
-  min-width: 1100px;
-}
-
-th {
-  background: var(--surf-elevated);
-  padding: 16px;
-  font-size: 0.85rem;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
-  color: var(--muted);
-  border-bottom: 1px solid var(--border);
-  position: sticky;
-  top: 0;
-  z-index: 10;
-  cursor: pointer;
-}
-
-th:hover {
-  color: #ffffff;
-  background: rgba(99, 102, 241, 0.15);
-}
-
-th.mazapi-header {
-  color: var(--emerald);
-  background: rgba(16, 185, 129, 0.08);
-  border-bottom: 2px solid var(--emerald);
-}
-
-td {
-  padding: 16px;
-  border-bottom: 1px solid var(--border);
-  font-size: 0.9rem;
-  vertical-align: middle;
-  cursor: pointer;
-}
-
-tr:hover td {
-  background: rgba(255, 255, 255, 0.04);
-}
-
-.feature-name {
-  font-weight: 600;
-  color: var(--text);
-}
-
-.feature-category {
-  font-size: 0.75rem;
-  color: var(--muted);
-  margin-top: 2px;
-}
-
-td.mazapi-cell {
-  background: rgba(16, 185, 129, 0.04);
-}
-
-/* Floating Hover Tooltip Popover Card */
-.hover-popover {
-  position: fixed;
-  z-index: 2000;
-  width: 320px;
-  background: #0e1424;
-  border: 1px solid var(--border-glow);
-  border-radius: 12px;
-  padding: 14px 16px;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6);
-  pointer-events: none;
-  opacity: 0;
-  transform: translateY(6px);
-  transition: opacity 0.15s ease, transform 0.15s ease;
-  backdrop-filter: blur(16px);
-}
-
-.hover-popover.active {
-  opacity: 1;
-  transform: translateY(0);
-}
-
-.popover-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 6px;
-}
-
-.popover-title {
-  font-family: 'Outfit', sans-serif;
-  font-weight: 700;
-  font-size: 0.95rem;
-  color: #ffffff;
-}
-
-.popover-badge {
-  font-size: 0.7rem;
-  font-weight: 700;
-  padding: 2px 6px;
-  border-radius: 4px;
-}
-
-.popover-desc {
-  font-size: 0.82rem;
-  color: var(--muted);
-  line-height: 1.45;
-  margin-bottom: 8px;
-}
-
-.popover-footer {
-  font-size: 0.75rem;
-  color: var(--indigo);
-  font-weight: 600;
-  border-top: 1px solid var(--border);
-  padding-top: 6px;
-}
-
-/* Detail Drawer Modal */
-.modal-overlay {
-  position: fixed;
-  top: 0; left: 0; right: 0; bottom: 0;
-  background: rgba(7, 11, 19, 0.85);
-  backdrop-filter: blur(12px);
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  z-index: 1000;
-  opacity: 0;
-  pointer-events: none;
-  transition: all 0.3s ease;
-}
-
-.modal-overlay.active {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.modal-container {
-  background: var(--surf);
-  border: 1px solid var(--border-glow);
-  border-radius: var(--radius);
-  width: 90%;
-  max-width: 840px;
-  max-height: 85vh;
-  overflow-y: auto;
-  padding: 32px;
-  box-shadow: var(--shadow-glass);
-  transform: scale(0.95) translateY(20px);
-  transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.modal-overlay.active .modal-container {
-  transform: scale(1) translateY(0);
-}
-
-.modal-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  margin-bottom: 20px;
-  padding-bottom: 16px;
-  border-bottom: 1px solid var(--border);
-}
-
-.modal-title-group h2 {
-  font-family: 'Outfit', sans-serif;
-  font-size: 1.6rem;
-  color: #ffffff;
-  margin-bottom: 4px;
-}
-
-.modal-close-btn {
-  background: var(--surf-elevated);
-  border: 1px solid var(--border);
-  color: var(--muted);
-  width: 36px; height: 36px;
-  border-radius: 50%;
-  font-size: 1.2rem;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  transition: all 0.2s ease;
-}
-
-.modal-close-btn:hover {
-  color: #fff;
-  background: var(--rose-bg);
-  border-color: var(--rose);
-}
-
-.comparison-split {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 20px;
-  margin-bottom: 24px;
-}
-
-.split-card {
-  background: var(--surf-elevated);
-  border-radius: 12px;
-  padding: 20px;
-  border: 1px solid var(--border);
-}
-
-.split-card.mazapi-card {
-  border-color: rgba(16, 185, 129, 0.4);
-  background: rgba(16, 185, 129, 0.05);
-}
-
-.split-card.other-card {
-  border-color: rgba(244, 63, 94, 0.4);
-  background: rgba(244, 63, 94, 0.05);
-}
-
-.split-card h3 {
-  font-size: 1.1rem;
-  margin-bottom: 12px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.split-card p {
-  font-size: 0.9rem;
-  line-height: 1.6;
-  color: var(--muted);
-}
-
-.impact-box {
-  background: var(--bg);
-  border-left: 4px solid var(--amber);
-  padding: 16px;
-  border-radius: 8px;
-  margin-bottom: 24px;
-}
-
-.impact-box h4 {
-  color: var(--amber);
-  font-size: 0.95rem;
-  margin-bottom: 6px;
-}
-
-.impact-box p {
-  font-size: 0.88rem;
-  color: var(--muted);
-  line-height: 1.5;
-}
-
-.code-block {
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 16px;
-  font-family: 'Fira Code', monospace;
-  font-size: 0.85rem;
-  color: #a5b4fc;
-  overflow-x: auto;
-  line-height: 1.5;
-}
-
-/* ── Scenario Feature Walkthrough Section ────────────────────────────────── */
-.scenario-section {
-  margin-top: 48px;
-  margin-bottom: 40px;
-}
-
-.scenario-header {
-  text-align: center;
-  margin-bottom: 32px;
-}
-
-.scenario-header h2 {
-  font-family: 'Outfit', sans-serif;
-  font-size: 2rem;
-  color: #ffffff;
-  margin-top: 8px;
-  margin-bottom: 6px;
-}
-
-.scenario-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
-  gap: 24px;
-}
-
-.scenario-card {
-  background: var(--surf);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 26px;
-  box-shadow: var(--shadow-glass);
-  backdrop-filter: var(--glass-blur);
-  transition: all 0.25s ease;
-  position: relative;
-  display: flex;
-  flex-direction: column;
-}
-
-.scenario-card:hover {
-  transform: translateY(-4px);
-  border-color: var(--border-glow);
-  box-shadow: 0 16px 40px rgba(99, 102, 241, 0.15);
-}
-
-.scenario-icon {
-  font-size: 2.2rem;
-  margin-bottom: 12px;
-}
-
-.scenario-badge {
-  position: absolute;
-  top: 20px;
-  right: 20px;
-  background: var(--emerald-bg);
-  color: var(--emerald);
-  border: 1px solid rgba(16, 185, 129, 0.3);
-  padding: 4px 10px;
-  border-radius: 99px;
-  font-size: 0.75rem;
-  font-weight: 700;
-  text-transform: uppercase;
-}
-
-.scenario-card h3 {
-  font-family: 'Outfit', sans-serif;
-  font-size: 1.3rem;
-  color: #ffffff;
-  margin-bottom: 8px;
-}
-
-.target-pill {
-  background: var(--surf-elevated);
-  border: 1px solid var(--border);
-  color: var(--amber);
-  font-size: 0.78rem;
-  font-weight: 600;
-  padding: 4px 10px;
-  border-radius: 6px;
-  margin-bottom: 14px;
-  display: inline-block;
-  width: fit-content;
-}
-
-.scenario-card p {
-  font-size: 0.9rem;
-  color: var(--muted);
-  line-height: 1.55;
-  margin-bottom: 16px;
-}
-
-.scenario-steps {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 10px 12px;
-  font-size: 0.86rem;
-  color: var(--text);
-  margin-bottom: 16px;
-}
-
-.step-num {
-  background: var(--indigo-bg);
-  border: 1px solid rgba(99, 102, 241, 0.4);
-  color: #a5b4fc;
-  font-weight: 700;
-  font-size: 0.74rem;
-  padding: 3px 8px;
-  border-radius: 4px;
-  height: fit-content;
-}
-
-.result-box {
-  background: rgba(16, 185, 129, 0.08);
-  border-left: 3px solid var(--emerald);
-  padding: 10px 12px;
-  border-radius: 6px;
-  font-size: 0.82rem;
-  color: #34d399;
-  margin-top: 10px;
-  margin-bottom: 12px;
-}
-
-.scenario-cmd {
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 12px 14px;
-  font-family: 'Fira Code', monospace;
-  font-size: 0.8rem;
-  color: #38bdf8;
-  word-break: break-all;
-  margin-top: auto;
-  line-height: 1.4;
-}
-
-footer {
-  text-align: center;
-  margin-top: 40px;
-  font-size: 0.85rem;
-  color: var(--muted);
-}
+  color-scheme: light;
+  --bg: #f1ebe1; --bg-sunken: #e9e1d3; --surface: #fbf8f2; --surface-2: #f4eee4; --surface-3: #ebe2d3;
+  --border: #ddd1bf; --border-strong: #c6b59d; --text: #1b2a31; --text-2: #3e4f56; --muted: #66706f;
+  --primary: #1f4a5b; --primary-soft: rgba(31,74,91,.10); --accent: #a64b25; --accent-soft: rgba(185,89,45,.12); --accent-fg: #fffaf4;
+  --ok: #2b7660; --ok-soft: rgba(43,118,96,.12); --warn: #9a6d12; --warn-soft: rgba(184,135,47,.16); --danger: #b0303a; --danger-soft: rgba(176,48,58,.10);
+  --shadow: 0 2px 6px rgba(43,44,46,.06), 0 8px 24px rgba(43,44,46,.06); --shadow-lg: 0 12px 40px rgba(27,42,49,.18); --scrim: rgba(19,38,47,.42);
+  --font-ui: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-display: "Fraunces", "Iowan Old Style", "Palatino Linotype", Georgia, serif;
+  --font-mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
+  --ease: cubic-bezier(.2,.7,.2,1);
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0c1a20; --bg-sunken: #09151a; --surface: #13262f; --surface-2: #172d37; --surface-3: #1d3743;
+  --border: #24414c; --border-strong: #335866; --text: #efe8dc; --text-2: #cfc9bd; --muted: #93a3a6;
+  --primary: #6aa6b8; --primary-soft: rgba(106,166,184,.14); --accent: #d9733f; --accent-soft: rgba(217,115,63,.16); --accent-fg: #1a0d06;
+  --ok: #5cbf9c; --ok-soft: rgba(92,191,156,.14); --warn: #e0b155; --warn-soft: rgba(224,177,85,.14); --danger: #ef6b6b; --danger-soft: rgba(239,107,107,.13);
+  --shadow: 0 2px 8px rgba(0,0,0,.25); --shadow-lg: 0 16px 50px rgba(0,0,0,.5); --scrim: rgba(4,10,13,.6);
+}
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+body { font-family: var(--font-ui); font-size: 14px; line-height: 1.55; background: var(--bg); color: var(--text); -webkit-font-smoothing: antialiased; }
+a { color: var(--primary); }
+code { font-family: var(--font-mono); font-size: .88em; background: var(--surface-3); padding: .1em .4em; border-radius: 5px; }
+button { font: inherit; color: inherit; }
+:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(44,100,120,.35); border-radius: 6px; }
+.wrap { max-width: 1240px; margin: 0 auto; padding: 0 24px; }
+.top { position: sticky; top: 0; z-index: 20; background: color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter: blur(10px); border-bottom: 1px solid var(--border); }
+.top .wrap { display: flex; align-items: center; gap: 12px; height: 60px; }
+.brand { display: flex; align-items: center; gap: 10px; color: var(--text); text-decoration: none; font-family: var(--font-display); font-weight: 650; font-size: 1.15rem; }
+.spacer { flex: 1; }
+.btn { display: inline-flex; align-items: center; gap: 7px; height: 34px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--border-strong); background: var(--surface); color: var(--text); font-weight: 600; font-size: .85rem; cursor: pointer; text-decoration: none; white-space: nowrap; }
+.btn:hover { background: var(--surface-2); }
+.btn svg { width: 16px; height: 16px; }
+.btn-ghost { border-color: transparent; background: none; }
+.hero { padding: 48px 0 28px; }
+.eyebrow { font-size: .7rem; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: var(--accent); }
+h1 { font-family: var(--font-display); font-weight: 600; font-size: clamp(1.8rem, 4vw, 2.6rem); line-height: 1.12; letter-spacing: -.02em; margin: 8px 0 12px; max-width: 22ch; }
+.lead { color: var(--text-2); font-size: 1.02rem; max-width: 64ch; }
+.stats { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 24px; }
+.stat { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 18px; min-width: 170px; box-shadow: var(--shadow); }
+.stat b { display: block; font-size: 1.6rem; letter-spacing: -.02em; line-height: 1.15; }
+.stat span { font-size: .78rem; color: var(--muted); font-weight: 600; }
+.controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin: 8px 0 14px; }
+.search { position: relative; flex: 1; min-width: 240px; max-width: 420px; }
+.search svg { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); width: 16px; height: 16px; color: var(--muted); }
+.search input { width: 100%; height: 40px; padding: 0 12px 0 36px; border-radius: 9px; border: 1px solid var(--border-strong); background: var(--surface); color: var(--text); font: inherit; }
+.search input:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft); }
+.legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: .78rem; color: var(--muted); }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--shadow); overflow: hidden; }
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: separate; border-spacing: 0; min-width: 980px; }
+th { position: sticky; top: 0; background: var(--surface-2); padding: 12px 12px; font-size: .72rem; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); text-align: center; border-bottom: 1px solid var(--border); white-space: nowrap; cursor: help; }
+th:first-child { text-align: left; cursor: default; padding-left: 20px; }
+th.us { color: var(--accent); background: color-mix(in srgb, var(--accent-soft) 70%, var(--surface-2)); }
+td { padding: 13px 12px; border-bottom: 1px solid var(--border); text-align: center; vertical-align: middle; }
+td:first-child { text-align: left; padding-left: 20px; }
+td.us { background: color-mix(in srgb, var(--accent-soft) 45%, transparent); }
+tbody tr { cursor: pointer; transition: background .12s; }
+tbody tr:hover td { background: var(--surface-2); }
+tbody tr:hover td.us { background: color-mix(in srgb, var(--accent-soft) 80%, var(--surface-2)); }
+tbody tr:last-child td { border-bottom: 0; }
+.fname { font-weight: 650; font-size: .9rem; }
+.fcat { font-size: .74rem; color: var(--muted); margin-top: 2px; }
+.pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 99px; font-size: .74rem; font-weight: 650; white-space: nowrap; }
+.pill::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.p-yes { background: var(--ok-soft); color: var(--ok); } .p-partial { background: var(--warn-soft); color: var(--warn); } .p-no { background: transparent; color: var(--muted); }
+.p-no::before { background: transparent; border: 1.5px solid currentColor; width: 6px; height: 6px; }
+.p-us { background: var(--accent); color: var(--accent-fg); } .p-us::before { background: var(--accent-fg); }
+.empty-row td { padding: 40px; color: var(--muted); cursor: default; }
+section.guide { padding: 56px 0 24px; }
+section.guide h2 { font-family: var(--font-display); font-weight: 600; font-size: 1.7rem; letter-spacing: -.015em; margin: 6px 0 8px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 16px; margin-top: 22px; }
+.sc { padding: 20px; display: flex; flex-direction: column; gap: 12px; }
+.sc-hd { display: flex; align-items: center; gap: 12px; }
+.sc-ic { width: 40px; height: 40px; border-radius: 11px; display: grid; place-items: center; background: var(--primary-soft); color: var(--primary); flex-shrink: 0; }
+.sc-ic svg { width: 20px; height: 20px; }
+.sc h3 { font-size: 1rem; line-height: 1.3; }
+.tag { font-size: .68rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--accent); }
+.sc p { color: var(--text-2); font-size: .88rem; }
+.target { font-size: .8rem; color: var(--muted); }
+ol.steps { padding-left: 20px; display: flex; flex-direction: column; gap: 6px; font-size: .86rem; color: var(--text-2); }
+.cmd { position: relative; background: #13262f; color: #e9e2d6; border-radius: 9px; padding: 11px 44px 11px 14px; font-family: var(--font-mono); font-size: .76rem; line-height: 1.55; white-space: pre-wrap; word-break: break-all; }
+:root[data-theme="dark"] .cmd { background: var(--bg-sunken); border: 1px solid var(--border); }
+.cmd .copy { position: absolute; top: 6px; right: 6px; width: 28px; height: 28px; border-radius: 7px; border: 1px solid rgba(255,255,255,.15); background: rgba(255,255,255,.08); color: #e9e2d6; cursor: pointer; display: grid; place-items: center; }
+.cmd .copy svg { width: 14px; height: 14px; }
+.expect { font-size: .82rem; padding: 10px 12px; border-radius: 9px; background: var(--ok-soft); color: var(--text-2); border: 1px solid color-mix(in srgb, var(--ok) 25%, transparent); }
+.expect b { color: var(--ok); }
+footer { padding: 40px 0 48px; color: var(--muted); font-size: .8rem; text-align: center; }
+/* drawer */
+.scrim { position: fixed; inset: 0; background: var(--scrim); opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 40; }
+.drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(560px, 100vw); background: var(--surface); border-left: 1px solid var(--border); box-shadow: var(--shadow-lg); transform: translateX(104%); transition: transform .28s var(--ease); z-index: 41; display: flex; flex-direction: column; }
+.drawer.open { transform: none; } .drawer.open ~ .scrim { opacity: 1; pointer-events: auto; }
+.d-hd { padding: 18px 20px; border-bottom: 1px solid var(--border); display: flex; gap: 12px; align-items: flex-start; }
+.d-hd h2 { font-family: var(--font-display); font-weight: 600; font-size: 1.25rem; line-height: 1.25; }
+.d-bd { padding: 20px; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; }
+.d-box { border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
+.d-box h4 { font-size: .74rem; text-transform: uppercase; letter-spacing: .08em; margin-bottom: 6px; }
+.d-box p { font-size: .88rem; color: var(--text-2); }
+.d-us { border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); background: var(--accent-soft); } .d-us h4 { color: var(--accent); }
+.d-them h4 { color: var(--muted); }
+.d-impact { background: var(--primary-soft); border-color: color-mix(in srgb, var(--primary) 30%, var(--border)); } .d-impact h4 { color: var(--primary); }
+.d-tools { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 14px; font-size: .82rem; }
+.d-tools div { display: flex; justify-content: space-between; gap: 8px; padding: 5px 0; border-bottom: 1px dashed var(--border); }
+@media (max-width: 680px) { .wrap { padding: 0 16px; } .hero { padding-top: 28px; } .grid { grid-template-columns: 1fr; } .d-tools { grid-template-columns: 1fr; } }
+@media print { .top, .controls, .scrim, .drawer { display: none; } body { background: #fff; } }
 </style>
 </head>
 <body>
+<header class="top"><div class="wrap">
+  <a class="brand" href="/" id="home-link"><svg width="30" height="30" viewBox="0 0 34 34" aria-hidden="true"><rect width="34" height="34" rx="10" fill="#1f4a5b"/><path d="M9 22V11.5l8 7 8-7V22" fill="none" stroke="#f4eee4" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M7 27c2 0 2-1.6 4-1.6s2 1.6 4 1.6 2-1.6 4-1.6 2 1.6 4 1.6 2-1.6 4-1.6" fill="none" stroke="#d9733f" stroke-width="1.9" stroke-linecap="round"/></svg>MazAPI</a>
+  <span class="spacer"></span>
+  <a class="btn btn-ghost" href="http://localhost:9000/dashboard" id="console-link"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>Console</a>
+  <button class="btn" id="theme-btn" type="button" aria-label="Toggle colour theme"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg><span id="theme-lbl">Theme</span></button>
+</div></header>
 
-<div class="container">
-  <header>
-    <div class="brand-badge">⚡ MazAPI Security Workbench</div>
-    <h1>Interactive API Security Feature Matrix</h1>
-    <p class="subtitle">Hover over any column header, badge, or row for quick tooltip insights, or click to lock open the full comparative deep-dive drawer.</p>
-  </header>
-
-  <div class="controls-bar">
-    <input type="text" id="searchInput" class="search-input" placeholder="🔍 Search features, protocols, frameworks..." onkeyup="filterFeatures()">
-    <div class="legend">
-      <div class="legend-item"><span class="badge badge-mazapi">MazAPI</span> Native Core</div>
-      <div class="legend-item"><span class="badge badge-yes">YES</span> Full Support</div>
-      <div class="legend-item"><span class="badge badge-partial">PARTIAL</span> Limited/Cloud Only</div>
-      <div class="legend-item"><span class="badge badge-no">NO</span> Lacking / Missing</div>
-    </div>
-  </div>
-
-  <div class="table-wrapper">
-    <table id="matrixTable">
-      <thead>
-        <tr>
-          <th style="width: 28%;">Feature / Capability</th>
-          <th class="mazapi-header" style="width: 14%;" onmouseenter="showToolHeaderPopover(event, 'mazapi')" onmouseleave="hidePopover()">MazAPI (Ours)</th>
-          <th style="width: 10%;" onmouseenter="showToolHeaderPopover(event, 'apisec')" onmouseleave="hidePopover()">APISec / BOLT</th>
-          <th style="width: 10%;" onmouseenter="showToolHeaderPopover(event, 'akamai')" onmouseleave="hidePopover()">Akamai/Noname</th>
-          <th style="width: 10%;" onmouseenter="showToolHeaderPopover(event, 'salt')" onmouseleave="hidePopover()">Salt Security</th>
-          <th style="width: 10%;" onmouseenter="showToolHeaderPopover(event, 'traceable')" onmouseleave="hidePopover()">Traceable AI</th>
-          <th style="width: 9%;" onmouseenter="showToolHeaderPopover(event, 'crunch')" onmouseleave="hidePopover()">42Crunch</th>
-          <th style="width: 9%;" onmouseenter="showToolHeaderPopover(event, 'stackhawk')" onmouseleave="hidePopover()">StackHawk</th>
-        </tr>
-      </thead>
-      <tbody id="tableBody">
-      </tbody>
-    </table>
-  </div>
-
-  <!-- 🚀 Scenario Feature Testing Guide Section -->
-  <section class="scenario-section">
-    <div class="scenario-header">
-      <div class="brand-badge" style="background:var(--indigo-bg);color:var(--indigo);border-color:rgba(99,102,241,0.3)">
-        🧪 Comprehensive Testing Guide
-      </div>
-      <h2>How to Test MazAPI Features on External Websites, AI Agents &amp; IoT Devices</h2>
-      <p class="subtitle">Detailed step-by-step testing workflows with copyable commands, target examples, and expected visual results.</p>
-    </div>
-
-    <div class="scenario-grid">
-      <!-- Scenario Card 1: External Websites & Web Apps -->
-      <div class="scenario-card">
-        <div class="scenario-icon">🌐</div>
-        <div class="scenario-badge">Browser Extension</div>
-        <h3>1. Test Chrome Side Panel on Any External Website</h3>
-        <div class="target-pill">🎯 Target Example: http://localhost:8000/ui or https://jwt.io or your own web app</div>
-        <p>Intercept live traffic, harvest Bearer tokens, decode JWT claims for <code>alg:none</code> bypasses, and replay tampered BOLA/IDOR requests directly in your browser.</p>
-        <div class="scenario-steps">
-          <div class="step-num">Step 1</div><div>Open Chrome or Brave and load the unpacked extension from <code>./mazapi-extension</code> in <code>chrome://extensions</code>.</div>
-          <div class="step-num">Step 2</div><div>Navigate to your website (e.g., <code>http://localhost:8000/ui</code>) and press <b>Ctrl+Shift+Y</b> (or click extension icon) to open the <b>BOLT Side Panel</b>.</div>
-          <div class="step-num">Step 3</div><div>Log in as user <code>alice</code> (pass: <code>alice123</code>). Notice the panel automatically captures Bearer tokens and decodes JWT payload claims inline.</div>
-          <div class="step-num">Step 4</div><div>In the captured endpoint list, click <code>GET /users/1</code>. Change the parameter ID from <code>1</code> to <code>2</code> using <b>Smart Parameter Picker</b>.</div>
-          <div class="step-num">Step 5</div><div>Click <b>Replay Request</b>. Watch user <code>bob</code>'s private profile exfiltrated directly in the panel.</div>
-        </div>
-        <div class="result-box">✅ Expected Output: Panel alerts "Weak Secret (secret)", "Missing Exp Claim", and shows Bob's data on parameter tampering (BOLA Vulnerability Verified).</div>
-        <div class="scenario-cmd">Extension Folder: ./mazapi-extension (Manifest V3) | Shortcut: Ctrl+Shift+Y</div>
-      </div>
-
-      <!-- Scenario Card 2: AI Agents & LLM Tools -->
-      <div class="scenario-card">
-        <div class="scenario-icon">🤖</div>
-        <div class="scenario-badge">AI Agent Audit</div>
-        <h3>2. Audit Your AI Agents &amp; Generate CycloneDX AI-BOM</h3>
-        <div class="target-pill">🎯 Target Example: LangChain, CrewAI, AutoGen, Swarm, Bedrock Agent Python files</div>
-        <p>Audit autonomous AI agent graphs for authorization gaps, unconstrained shell execution, confused deputy risks, and cyber-physical actuation violations.</p>
-        <div class="scenario-steps">
-          <div class="step-num">Step 1</div><div>Open terminal in your project workspace directory.</div>
-          <div class="step-num">Step 2</div><div>Run AI Agent auditor with regulatory governance flags (EU AI Act Art. 14/15, NIST AI RMF, ISO 42001):</div>
-        </div>
-        <div class="scenario-cmd">python api-security-project/cli.py agent-audit scan ./api-security-project/agent_audit --governance</div>
-        <div class="scenario-steps" style="margin-top:10px">
-          <div class="step-num">Step 3</div><div>Export a structured CycloneDX 1.6 Artificial Intelligence Bill of Materials (AI-BOM) for your model pipeline:</div>
-        </div>
-        <div class="scenario-cmd">python api-security-project/cli.py agent-audit scan ./api-security-project/agent_audit --format ai-bom -o ./ai-bom.json</div>
-        <div class="result-box">✅ Expected Output: Flags 'unlock_door' tool executing without Human-in-the-Loop approval &amp; generates compliant ai-bom.json detailing models &amp; tool sinks.</div>
-      </div>
-
-      <!-- Scenario Card 3: Embedded IoT Microcontrollers & Devices -->
-      <div class="scenario-card">
-        <div class="scenario-icon">📡</div>
-        <div class="scenario-badge">IoT &amp; Edge Security</div>
-        <h3>3. Audit Embedded IoT Devices, Microcontrollers &amp; OTA</h3>
-        <div class="target-pill">🎯 Target Example: ESP32 / Arduino C/C++ firmware (.ino, .cpp), MQTT brokers, CoAP servers</div>
-        <p>Parse C/C++ AST syntax trees for microcontroller routes, audit MQTT broker wildcard ACLs, CoAP reflection, and unsigned OTA firmware updates.</p>
-        <div class="scenario-steps">
-          <div class="step-num">Step 1</div><div>Scan embedded C/C++ microcontroller source files (ESP-IDF <code>httpd_register_uri_handler</code>, Arduino WebServer):</div>
-        </div>
-        <div class="scenario-cmd">python api-security-project/cli.py app-surface scan ./api-security-project/vulnerable-api --format table</div>
-        <div class="scenario-steps" style="margin-top:10px">
-          <div class="step-num">Step 2</div><div>Run dynamic IoT vulnerability probes against your live target device or local API container:</div>
-        </div>
-        <div class="scenario-cmd">python api-security-project/cli.py iot-audit --target http://localhost:8000</div>
-        <div class="result-box">✅ Expected Output: Uncovers IOT-OTA-01 (Unauthenticated &amp; Unsigned Firmware Upload) and IOT-ACT-01 (Unauthenticated Door Lock Actuation).</div>
-      </div>
-
-      <!-- Scenario Card 4: Active DAST Security Scanner -->
-      <div class="scenario-card">
-        <div class="scenario-icon">🎯</div>
-        <div class="scenario-badge">Active DAST Scanner</div>
-        <h3>4. Run Active DAST Scans Against Your Live REST APIs</h3>
-        <p>Execute zero-egress dynamic security probes testing OWASP API Top 10 (SQLi, BOLA, BFLA, CORS, Rate Limiting, SSRF) against any URL.</p>
-        <div class="scenario-steps">
-          <div class="step-num">Step 1</div><div>Target your local, staging, or production REST API with Bearer JWT token authentication:</div>
-        </div>
-        <div class="scenario-cmd">python api-security-project/cli.py scan --target http://localhost:8000 --auth "Bearer YOUR_JWT_TOKEN"</div>
-        <div class="scenario-steps" style="margin-top:10px">
-          <div class="step-num">Step 2</div><div>Export scan results as GitHub SARIF 2.1.0 format for automated CI/CD PR checks:</div>
-        </div>
-        <div class="scenario-cmd">python api-security-project/cli.py scan --target http://localhost:8000 --format sarif -o ./scan-results.sarif</div>
-        <div class="result-box">✅ Expected Output: Generates detailed scorecard detailing vulnerable endpoints, actual payloads, severity ratings, and remediation steps.</div>
-      </div>
-
-      <!-- Scenario Card 5: PR-Time AST Discovery & Diff Engine -->
-      <div class="scenario-card">
-        <div class="scenario-icon">⚡</div>
-        <div class="scenario-badge">AST Surface Engine</div>
-        <h3>5. Scan Source Code AST &amp; Git PR Shadow Route Diffs</h3>
-        <div class="target-pill">🎯 Target Example: Python, Node.js, Java, .NET, Go, PHP, C/C++ git repos</div>
-        <p>Extract API endpoints straight from source code syntax trees before building Docker images or deploying code to production.</p>
-        <div class="scenario-steps">
-          <div class="step-num">Step 1</div><div>Run multi-language AST surface discovery on your project directory:</div>
-        </div>
-        <div class="scenario-cmd">python api-security-project/cli.py app-surface scan ./api-security-project/vulnerable-api --format table</div>
-        <div class="scenario-steps" style="margin-top:10px">
-          <div class="step-num">Step 2</div><div>Compare two Git branches (or PR Base vs Head) to catch undocumented shadow APIs:</div>
-        </div>
-        <div class="scenario-cmd">python api-security-project/cli.py app-surface diff --base main --head feature-branch /path/to/repo</div>
-        <div class="result-box">✅ Expected Output: Displays grade (e.g. Grade F 50/100), 45 mapped endpoints, missing auth flags, and newly introduced shadow routes.</div>
-      </div>
-
-      <!-- Scenario Card 6: Real-Time ML Anomaly Proxy -->
-      <div class="scenario-card">
-        <div class="scenario-icon">🛡️</div>
-        <div class="scenario-badge">ML Anomaly Proxy</div>
-        <h3>6. Monitor Live Microservice Traffic &amp; ML Threat Detector</h3>
-        <div class="target-pill">🎯 Target Example: http://localhost:9000/dashboard &amp; http://localhost:9000 proxy</div>
-        <p>Inspect incoming HTTP traffic in real-time through a 32-feature Random Forest &amp; Isolation Forest ML ensemble model (99.73% accuracy).</p>
-        <div class="scenario-steps">
-          <div class="step-num">Step 1</div><div>Open <code>http://localhost:9000/dashboard</code> in your web browser.</div>
-          <div class="step-num">Step 2</div><div>Send normal vs malicious attack traffic through the proxy using terminal:</div>
-        </div>
-        <div class="scenario-cmd">python api-security-project/rate_limit_demo.py</div>
-        <div class="scenario-steps" style="margin-top:10px">
-          <div class="step-num">Step 3</div><div>Observe live threat classification, anomaly scores (-0.95), and explainable attack type badges (SQLi, BOLA, IoT OTA Tampering).</div>
-        </div>
-        <div class="result-box">✅ Expected Output: Dashboard streams live intercepted requests, flags anomalies instantly with zero cloud egress, and auto-blocks high-risk attacks.</div>
-      </div>
-    </div>
+<main class="wrap">
+  <section class="hero">
+    <div class="eyebrow">Feature matrix</div>
+    <h1>How MazAPI compares to commercial API security tools</h1>
+    <p class="lead">Eleven capabilities across static discovery, dynamic testing, AI-agent and IoT security, and runtime detection. Click any row for the technical detail behind each rating.</p>
+    <div class="stats" id="stats"></div>
   </section>
 
-  <footer>
-    <p>MazAPI Security Platform — Open-Source Zero-Egress API &amp; AI Intelligence Architecture</p>
-  </footer>
-</div>
-
-<!-- Dynamic Hover Popover Card -->
-<div class="hover-popover" id="hoverPopover">
-  <div class="popover-header">
-    <div class="popover-title" id="popoverTitle">Title</div>
-    <div class="popover-badge" id="popoverBadge">STATUS</div>
+  <div class="controls">
+    <label class="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg><input id="q" type="search" placeholder="Search capabilities, protocols, frameworks…" aria-label="Search capabilities"></label>
+    <div class="legend"><span><span class="pill p-yes">Full</span></span><span><span class="pill p-partial">Partial</span> limited or cloud-only</span><span><span class="pill p-no">None</span></span></div>
   </div>
-  <div class="popover-desc" id="popoverDesc">Description goes here...</div>
-  <div class="popover-footer" id="popoverFooter">💡 Click row for full technical deep-dive →</div>
-</div>
 
-<!-- Interactive Deep-Dive Modal -->
-<div class="modal-overlay" id="detailModal">
-  <div class="modal-container">
-    <div class="modal-header">
-      <div class="modal-title-group">
-        <h2 id="modalFeatureTitle">Feature Title</h2>
-        <span class="brand-badge" id="modalCategoryBadge">Category</span>
-      </div>
-      <button class="modal-close-btn" onclick="closeModal()">✕</button>
-    </div>
+  <div class="card"><div class="table-wrap"><table>
+    <thead><tr id="head"></tr></thead>
+    <tbody id="body"></tbody>
+  </table></div></div>
 
-    <div class="comparison-split">
-      <div class="split-card mazapi-card">
-        <h3>🛡️ MazAPI Platform (Ours)</h3>
-        <p id="modalMazapiDesc">MazAPI full native implementation details.</p>
-      </div>
-      <div class="split-card other-card">
-        <h3 id="modalOtherTitle">⚠️ Industry / Competitor Status</h3>
-        <p id="modalOtherDesc">What other tools are lacking or require SaaS subscription for.</p>
-      </div>
-    </div>
+  <section class="guide">
+    <div class="eyebrow">Hands-on</div>
+    <h2>Try every capability yourself</h2>
+    <p class="lead">Step-by-step workflows against the lab targets, your own APIs, AI agents and IoT firmware. Every command can be copied with one click.</p>
+    <div class="grid" id="guide"></div>
+  </section>
+  <footer>MazAPI · open-source, zero-egress API &amp; AI security · ratings reflect public product documentation at time of writing</footer>
+</main>
 
-    <div class="impact-box">
-      <h4>⚡ Architectural Security Impact & Why It Matters</h4>
-      <p id="modalImpactDesc">Impact statement describing the operational and security risk.</p>
-    </div>
-
-    <div class="code-block" id="modalCodeSnippet">
-      // Code or CLI snippet demonstration
-    </div>
-  </div>
-</div>
+<aside class="drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="d-title" aria-hidden="true">
+  <div class="d-hd"><div style="flex:1"><div class="eyebrow" id="d-cat"></div><h2 id="d-title"></h2></div><button class="btn btn-ghost" id="d-close" type="button" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
+  <div class="d-bd" id="d-body"></div>
+</aside>
+<div class="scrim" id="scrim"></div>
 
 <script>
 const TOOL_INFO = {
@@ -975,141 +363,117 @@ const COMPARISON_DATA = [
   }
 ];
 
-function renderTable() {
-  const tbody = document.getElementById("tableBody");
-  tbody.innerHTML = "";
+const GUIDE = [
+  { icon: "globe", tag: "Browser extension", title: "Inspect any website from the Chrome side panel", target: "http://localhost:8000/ui, jwt.io or your own web app",
+    body: "Intercept live traffic, harvest bearer tokens, decode JWTs for alg:none bypasses, and replay tampered BOLA / IDOR requests.",
+    steps: ["Load the unpacked extension from <code>./mazapi-extension</code> at <code>chrome://extensions</code>.", "Open the target and press <b>Ctrl+Shift+Y</b> to open the side panel.", "Log in as <code>alice</code> / <code>alice123</code> — the panel captures and decodes the token.", "Pick <code>GET /users/1</code>, change the ID to <code>2</code> with the parameter picker, and replay."],
+    expect: "Weak-secret and missing-exp alerts, plus Bob's profile returned — BOLA confirmed." },
+  { icon: "cpu", tag: "AI agent audit", title: "Audit AI agents and generate a CycloneDX AI-BOM", target: "LangChain, CrewAI, AutoGen, Swarm or Bedrock agent code",
+    body: "Find authorization gaps, unconstrained shell execution, confused-deputy risks and unsafe physical actuation.",
+    cmds: ["python api-security-project/cli.py agent-audit scan ./api-security-project/agent_audit --governance", "python api-security-project/cli.py agent-audit scan ./api-security-project/agent_audit --format ai-bom -o ./ai-bom.json"],
+    expect: "Flags the unlock_door tool for missing human-in-the-loop approval and writes ai-bom.json." },
+  { icon: "wifi", tag: "IoT & edge", title: "Audit embedded firmware, MQTT and OTA updates", target: "ESP32 / Arduino C/C++ (.ino, .cpp), MQTT brokers, CoAP servers",
+    body: "Parse microcontroller routes from C/C++ ASTs and probe brokers for wildcard ACLs, CoAP reflection and unsigned firmware uploads.",
+    cmds: ["python api-security-project/cli.py app-surface scan ./api-security-project/vulnerable-api --format table", "python api-security-project/cli.py iot-audit --target http://localhost:8000"],
+    expect: "IOT-OTA-01 (unsigned firmware upload) and IOT-ACT-01 (unauthenticated door lock)." },
+  { icon: "target", tag: "Active DAST", title: "Scan a live REST API for the OWASP Top 10", target: "Local, staging or production APIs",
+    body: "Zero-egress probes for BOLA, BFLA, injection, CORS, rate limiting and SSRF. Prefer a UI? Use the console Scanner at :9000/scan-ui.",
+    cmds: ["python api-security-project/cli.py scan --target http://localhost:8000 --auth \"Bearer YOUR_JWT_TOKEN\"", "python api-security-project/cli.py scan --target http://localhost:8000 --format sarif -o ./scan-results.sarif"],
+    expect: "A scorecard of vulnerable endpoints with payloads, severities and fixes; SARIF for GitHub Code Scanning." },
+  { icon: "code", tag: "AST surface", title: "Map routes from source and diff shadow APIs in PRs", target: "Python, Node.js, Java, .NET, Go, PHP and C/C++ repos",
+    body: "Extract endpoints straight from syntax trees before anything is built or deployed.",
+    cmds: ["python api-security-project/cli.py app-surface scan ./api-security-project/vulnerable-api --format table", "python api-security-project/cli.py app-surface diff --base main --head feature-branch /path/to/repo"],
+    expect: "A graded surface report, mapped endpoints, missing-auth flags and newly introduced routes." },
+  { icon: "activity", tag: "ML anomaly proxy", title: "Watch live traffic through the ML threat detector", target: "http://localhost:9000 (proxy) and :9000/dashboard",
+    body: "Every request through the proxy is scored by a 32-feature Random Forest + Isolation Forest ensemble, with explainable reasons.",
+    cmds: ["python api-security-project/rate_limit_demo.py"],
+    expect: "The dashboard streams requests live, flags attacks with OWASP mappings and can auto-block high-confidence threats." },
+];
+const ICONS = {
+  globe: '<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20M2 12h20"/>',
+  cpu: '<rect width="16" height="16" x="4" y="4" rx="2"/><rect width="6" height="6" x="9" y="9" rx="1"/><path d="M15 2v2M15 20v2M2 15h2M2 9h2M20 15h2M20 9h2M9 2v2M9 20v2"/>',
+  wifi: '<path d="M12 20h.01M2 8.82a15 15 0 0 1 20 0M5 12.86a10 10 0 0 1 14 0M8.5 16.43a5 5 0 0 1 7 0"/>',
+  target: '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/>',
+  code: '<path d="m16 18 6-6-6-6M8 6l-6 6 6 6"/>',
+  activity: '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>',
+  copy: '<rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+};
+const svg = n => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + ICONS[n] + "</svg>";
+const ESC = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" };
+const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ESC[c]);
+const TOOLS = ["mazapi", "apisec", "akamai", "salt", "traceable", "crunch", "stackhawk"];
+const SHORT = { mazapi: "MazAPI", apisec: "APISec", akamai: "Akamai / Noname", salt: "Salt", traceable: "Traceable", crunch: "42Crunch", stackhawk: "StackHawk" };
+const pillClass = (k, s) => k === "mazapi" ? "p-us" : s === "YES" ? "p-yes" : s === "PARTIAL" ? "p-partial" : "p-no";
 
-  COMPARISON_DATA.forEach((row, rIdx) => {
-    const tr = document.createElement("tr");
-    tr.onclick = () => openModal(row.id);
-    tr.onmouseenter = (e) => showRowPopover(e, row);
-    tr.onmouseleave = () => hidePopover();
+// Header + summary
+document.getElementById("head").innerHTML = '<th>Capability</th>' + TOOLS.map(k => '<th class="' + (k === "mazapi" ? "us" : "") + '" title="' + esc(TOOL_INFO[k].name + " — " + TOOL_INFO[k].type + " · " + TOOL_INFO[k].model + ". " + TOOL_INFO[k].desc) + '">' + esc(SHORT[k]) + "</th>").join("");
+const full = k => COMPARISON_DATA.filter(r => r[k].status === "YES").length;
+const others = TOOLS.slice(1).map(k => [k, full(k)]).sort((a, b) => b[1] - a[1]);
+const unique = COMPARISON_DATA.filter(r => TOOLS.slice(1).every(k => r[k].status === "NO")).length;
+document.getElementById("stats").innerHTML =
+  '<div class="stat"><b style="color:var(--accent)">' + full("mazapi") + " / " + COMPARISON_DATA.length + "</b><span>capabilities MazAPI covers fully</span></div>" +
+  '<div class="stat"><b>' + others[0][1] + " / " + COMPARISON_DATA.length + "</b><span>best alternative (" + esc(SHORT[others[0][0]]) + ")</span></div>" +
+  '<div class="stat"><b style="color:var(--ok)">' + unique + "</b><span>capabilities no other tool offers</span></div>" +
+  '<div class="stat"><b>100%</b><span>local, zero telemetry egress</span></div>';
 
-    tr.innerHTML = `
-      <td>
-        <div class="feature-name">${row.name}</div>
-        <div class="feature-category">${row.category}</div>
-      </td>
-      <td class="mazapi-cell" onmouseenter="showCellPopover(event, '${row.id}', 'mazapi')"><span class="badge badge-mazapi">${row.mazapi.text}</span></td>
-      <td onmouseenter="showCellPopover(event, '${row.id}', 'apisec')"><span class="badge ${getBadgeClass(row.apisec.status)}">${row.apisec.text}</span></td>
-      <td onmouseenter="showCellPopover(event, '${row.id}', 'akamai')"><span class="badge ${getBadgeClass(row.akamai.status)}">${row.akamai.text}</span></td>
-      <td onmouseenter="showCellPopover(event, '${row.id}', 'salt')"><span class="badge ${getBadgeClass(row.salt.status)}">${row.salt.text}</span></td>
-      <td onmouseenter="showCellPopover(event, '${row.id}', 'traceable')"><span class="badge ${getBadgeClass(row.traceable.status)}">${row.traceable.text}</span></td>
-      <td onmouseenter="showCellPopover(event, '${row.id}', 'crunch')"><span class="badge ${getBadgeClass(row.crunch.status)}">${row.crunch.text}</span></td>
-      <td onmouseenter="showCellPopover(event, '${row.id}', 'stackhawk')"><span class="badge ${getBadgeClass(row.stackhawk.status)}">${row.stackhawk.text}</span></td>
-    `;
-    tbody.appendChild(tr);
-  });
+function render() {
+  const q = document.getElementById("q").value.trim().toLowerCase();
+  const rows = COMPARISON_DATA.filter(r => !q || (r.name + " " + r.category + " " + r.desc + " " + r.mazapi_deep).toLowerCase().indexOf(q) >= 0);
+  const body = document.getElementById("body");
+  if (!rows.length) { body.innerHTML = '<tr class="empty-row"><td colspan="8">No capabilities match “' + esc(q) + "”.</td></tr>"; return; }
+  body.innerHTML = rows.map(r => '<tr tabindex="0" data-id="' + esc(r.id) + '"><td><div class="fname">' + esc(r.name) + '</div><div class="fcat">' + esc(r.category) + "</div></td>" +
+    TOOLS.map(k => '<td class="' + (k === "mazapi" ? "us" : "") + '"><span class="pill ' + pillClass(k, r[k].status) + '">' + esc(r[k].text === "NO" ? "None" : r[k].text) + "</span></td>").join("") + "</tr>").join("");
 }
+document.getElementById("q").addEventListener("input", render);
+render();
 
-function getBadgeClass(status) {
-  if (status === "YES") return "badge-yes";
-  if (status === "PARTIAL") return "badge-partial";
-  return "badge-no";
+// Drawer
+const drawer = document.getElementById("drawer"), scrim = document.getElementById("scrim");
+let lastFocus = null;
+function openRow(id) {
+  const r = COMPARISON_DATA.find(x => x.id === id); if (!r) return;
+  lastFocus = document.activeElement;
+  document.getElementById("d-cat").textContent = r.category;
+  document.getElementById("d-title").textContent = r.name;
+  document.getElementById("d-body").innerHTML =
+    '<p style="color:var(--text-2)">' + esc(r.desc) + "</p>" +
+    '<div class="d-box d-us"><h4>MazAPI</h4><p>' + esc(r.mazapi_deep) + "</p></div>" +
+    '<div class="d-box d-them"><h4>Elsewhere</h4><p>' + esc(r.other_deep) + '</p><div class="d-tools" style="margin-top:10px">' +
+      TOOLS.slice(1).map(k => "<div><span>" + esc(TOOL_INFO[k].name) + '</span><span class="pill ' + pillClass(k, r[k].status) + '">' + esc(r[k].text === "NO" ? "None" : r[k].text) + "</span></div>").join("") + "</div></div>" +
+    '<div class="d-box d-impact"><h4>Why it matters</h4><p>' + esc(r.impact) + "</p></div>" +
+    '<div class="cmd">' + esc(r.snippet) + '<button class="copy" type="button" aria-label="Copy snippet">' + svg("copy") + "</button></div>";
+  drawer.classList.add("open"); drawer.setAttribute("aria-hidden", "false");
+  document.getElementById("d-close").focus();
 }
+function closeDrawer() { drawer.classList.remove("open"); drawer.setAttribute("aria-hidden", "true"); if (lastFocus) lastFocus.focus(); }
+document.getElementById("body").addEventListener("click", e => { const tr = e.target.closest("tr[data-id]"); if (tr) openRow(tr.dataset.id); });
+document.getElementById("body").addEventListener("keydown", e => { const tr = e.target.closest("tr[data-id]"); if (tr && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); openRow(tr.dataset.id); } });
+document.getElementById("d-close").addEventListener("click", closeDrawer);
+scrim.addEventListener("click", closeDrawer);
+document.addEventListener("keydown", e => { if (e.key === "Escape" && drawer.classList.contains("open")) closeDrawer(); if (e.key === "/" && document.activeElement.tagName !== "INPUT") { e.preventDefault(); document.getElementById("q").focus(); } });
 
-function filterFeatures() {
-  const query = document.getElementById("searchInput").value.toLowerCase();
-  const rows = document.querySelectorAll("#tableBody tr");
-  
-  rows.forEach((tr, index) => {
-    const item = COMPARISON_DATA[index];
-    const match = item.name.toLowerCase().includes(query) || 
-                  item.category.toLowerCase().includes(query) || 
-                  item.desc.toLowerCase().includes(query);
-    tr.style.display = match ? "" : "none";
-  });
-}
+// Guide
+document.getElementById("guide").innerHTML = GUIDE.map(g =>
+  '<article class="card sc"><div class="sc-hd"><div class="sc-ic">' + svg(g.icon) + '</div><div><div class="tag">' + esc(g.tag) + "</div><h3>" + esc(g.title) + "</h3></div></div>" +
+  '<div class="target">Target: ' + esc(g.target) + "</div><p>" + esc(g.body) + "</p>" +
+  (g.steps ? '<ol class="steps">' + g.steps.map(s => "<li>" + s + "</li>").join("") + "</ol>" : "") +
+  (g.cmds || []).map(c => '<div class="cmd">' + esc(c) + '<button class="copy" type="button" aria-label="Copy command">' + svg("copy") + "</button></div>").join("") +
+  '<div class="expect"><b>Expected:</b> ' + esc(g.expect) + "</div></article>").join("");
 
-/* Hover Tooltip Popover Functions */
-const popover = document.getElementById("hoverPopover");
-
-function showRowPopover(e, row) {
-  document.getElementById("popoverTitle").innerText = row.name;
-  document.getElementById("popoverBadge").innerText = row.category.toUpperCase();
-  document.getElementById("popoverBadge").className = "popover-badge badge-mazapi";
-  document.getElementById("popoverDesc").innerText = row.desc;
-  document.getElementById("popoverFooter").innerText = "💡 Click row to lock open full technical comparison →";
-
-  positionPopover(e);
-}
-
-function showCellPopover(e, featureId, toolKey) {
-  e.stopPropagation();
-  const row = COMPARISON_DATA.find(r => r.id === featureId);
-  const tool = TOOL_INFO[toolKey];
-  if (!row || !tool) return;
-
-  const toolVal = row[toolKey];
-  const isMaz = toolKey === 'mazapi';
-
-  document.getElementById("popoverTitle").innerText = `${tool.name} — ${row.name}`;
-  document.getElementById("popoverBadge").innerText = toolVal.text.toUpperCase();
-  document.getElementById("popoverBadge").className = "popover-badge " + (isMaz ? "badge-mazapi" : getBadgeClass(toolVal.status));
-
-  if (isMaz) {
-    document.getElementById("popoverDesc").innerText = `Native Support: ${row.mazapi_deep}`;
-  } else {
-    document.getElementById("popoverDesc").innerText = `${tool.name} Status (${toolVal.text}): ${row.other_deep}`;
-  }
-
-  document.getElementById("popoverFooter").innerText = `Deploy Model: ${tool.model} | Type: ${tool.type}`;
-  positionPopover(e);
-}
-
-function showToolHeaderPopover(e, toolKey) {
-  const tool = TOOL_INFO[toolKey];
-  if (!tool) return;
-
-  document.getElementById("popoverTitle").innerText = tool.name;
-  document.getElementById("popoverBadge").innerText = tool.type.toUpperCase();
-  document.getElementById("popoverBadge").className = "popover-badge badge-mazapi";
-  document.getElementById("popoverDesc").innerText = `${tool.desc}\n\nDeployment Model: ${tool.model}`;
-  document.getElementById("popoverFooter").innerText = "Hover over cells for specific capability comparison →";
-
-  positionPopover(e);
-}
-
-function positionPopover(e) {
-  const x = Math.min(e.clientX + 15, window.innerWidth - 340);
-  const y = Math.min(e.clientY + 15, window.innerHeight - 180);
-  popover.style.left = `${x}px`;
-  popover.style.top = `${y}px`;
-  popover.classList.add("active");
-}
-
-function hidePopover() {
-  popover.classList.remove("active");
-}
-
-function openModal(featureId) {
-  hidePopover();
-  const data = COMPARISON_DATA.find(item => item.id === featureId);
-  if (!data) return;
-
-  document.getElementById("modalFeatureTitle").innerText = data.name;
-  document.getElementById("modalCategoryBadge").innerText = data.category;
-  document.getElementById("modalMazapiDesc").innerText = data.mazapi_deep;
-  document.getElementById("modalOtherDesc").innerText = data.other_deep;
-  document.getElementById("modalImpactDesc").innerText = data.impact;
-  document.getElementById("modalCodeSnippet").innerText = data.snippet;
-
-  document.getElementById("detailModal").classList.add("active");
-}
-
-function closeModal() {
-  document.getElementById("detailModal").classList.remove("active");
-}
-
-document.getElementById("detailModal").addEventListener("click", (e) => {
-  if (e.target.id === "detailModal") closeModal();
+// Copy buttons
+document.addEventListener("click", async e => {
+  const b = e.target.closest(".copy"); if (!b) return;
+  const text = b.parentElement.textContent.trim();
+  try { await navigator.clipboard.writeText(text); b.innerHTML = svg("check"); setTimeout(() => { b.innerHTML = svg("copy"); }, 1400); } catch (err) {}
 });
 
-document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") closeModal();
-});
-
-renderTable();
+// Theme + links
+function setTheme(t) { document.documentElement.setAttribute("data-theme", t); try { localStorage.setItem("mz-theme", JSON.stringify(t)); } catch (e) {} document.getElementById("theme-lbl").textContent = t === "dark" ? "Light" : "Dark"; }
+document.getElementById("theme-lbl").textContent = document.documentElement.getAttribute("data-theme") === "dark" ? "Light" : "Dark";
+document.getElementById("theme-btn").addEventListener("click", () => setTheme(document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark"));
+if (location.protocol === "file:") document.getElementById("home-link").href = "http://localhost:9000/dashboard";
+fetch("/static/mazapi.css", { method: "HEAD" }).then(r => { if (r.ok) { document.getElementById("console-link").href = "/dashboard"; document.getElementById("home-link").href = "/dashboard"; } }).catch(() => {});
 </script>
 </body>
 </html>

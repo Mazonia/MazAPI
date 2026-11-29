@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>{% block title %}MazAPI{% endblock %} · MazAPI Console</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 34 34'%3E%3Crect width='34' height='34' rx='10' fill='%231f4a5b'/%3E%3Cpath d='M9 22V11.5l8 7 8-7V22' fill='none' stroke='%23f4eee4' stroke-width='2.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M7 27c2 0 2-1.6 4-1.6s2 1.6 4 1.6 2-1.6 4-1.6 2 1.6 4 1.6 2-1.6 4-1.6' fill='none' stroke='%23d9733f' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E">
+<script>(function(){try{var p=JSON.parse(localStorage.getItem("mz-theme")||'"system"');var t=p==="system"?(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light"):p;document.documentElement.setAttribute("data-theme",t);}catch(e){document.documentElement.setAttribute("data-theme","light");}})();</script>
+<link rel="preload" href="/static/fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/static/fonts/fraunces.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/static/mazapi.css?v=3">
+<script>window.MZ_LAB = {{ lab | tojson }};</script>
+{% block head %}{% endblock %}
+</head>
+<body>
+<a class="sr-only" href="#main-content">Skip to content</a>
+<div class="app">
+  <aside class="sidebar" aria-label="Primary">
+    <a class="brand" href="/dashboard">
+      <svg class="brand-mark" viewBox="0 0 34 34" aria-hidden="true"><rect width="34" height="34" rx="10" fill="#1f4a5b"/><path d="M9 22V11.5l8 7 8-7V22" fill="none" stroke="#f4eee4" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M7 27c2 0 2-1.6 4-1.6s2 1.6 4 1.6 2-1.6 4-1.6 2 1.6 4 1.6 2-1.6 4-1.6" fill="none" stroke="#d9733f" stroke-width="1.9" stroke-linecap="round"/></svg>
+      <div><div class="brand-name">MazAPI</div><div class="brand-sub">API &amp; AI security console</div></div>
+    </a>
+    <button class="search-trigger" type="button" aria-label="Open command palette">
+      <span data-icon="search" style="display:contents"></span><span>Search…</span><span class="kbd">Ctrl K</span>
+    </button>
+    <nav class="nav scroll-thin">
+      <div class="nav-group" data-group="monitor">
+        <div class="nav-label eyebrow">Monitor</div>
+        <a class="nav-item" href="/dashboard#overview" data-default data-cmd-icon="dashboard"><span data-icon="dashboard" style="display:contents"></span><span class="nav-text">Overview</span></a>
+        <a class="nav-item" href="/dashboard#traffic" data-cmd-icon="activity"><span data-icon="activity" style="display:contents"></span><span class="nav-text">Live traffic</span></a>
+        <a class="nav-item" href="/dashboard#anomalies" data-cmd-icon="alert"><span data-icon="alert" style="display:contents"></span><span class="nav-text">Anomalies</span><span class="count" id="nav-count-anomalies" hidden>0</span></a>
+        <a class="nav-item" href="/dashboard#endpoints" data-cmd-icon="list"><span data-icon="list" style="display:contents"></span><span class="nav-text">Endpoints</span></a>
+      </div>
+      <div class="nav-group" data-group="test">
+        <div class="nav-label eyebrow">Test &amp; report</div>
+        <a class="nav-item" href="/scan-ui" data-cmd-icon="radar"><span data-icon="radar" style="display:contents"></span><span class="nav-text">Scanner</span></a>
+        <a class="nav-item" href="/dashboard#reports" data-cmd-icon="file"><span data-icon="file" style="display:contents"></span><span class="nav-text">Reports</span><span class="count neutral" id="nav-count-reports" hidden>0</span></a>
+        <a class="nav-item" href="/dashboard#topology" data-cmd-icon="network"><span data-icon="network" style="display:contents"></span><span class="nav-text">Topology &amp; BOM</span></a>
+      </div>
+      <div class="nav-group" data-group="integrations">
+        <div class="nav-label eyebrow">Integrations</div>
+        <a class="nav-item" href="/extension/live" data-cmd-icon="plug"><span data-icon="plug" style="display:contents"></span><span class="nav-text">Extension live feed</span></a>
+        <a class="nav-item" href="/comparison" data-cmd-icon="table"><span data-icon="table" style="display:contents"></span><span class="nav-text">Feature matrix</span></a>
+      </div>
+      <div class="nav-group" data-group="lab">
+        <div class="nav-label eyebrow">Lab targets</div>
+        <a class="nav-item" href="http://localhost:8000/ui" target="_blank" rel="noopener" data-cmd-icon="bag"><span data-icon="bag" style="display:contents"></span><span class="nav-text">ShopApp demo</span><span data-icon="external" class="ext-wrap" style="display:contents"></span></a>
+        <a class="nav-item" href="http://localhost:8000/docs" target="_blank" rel="noopener" data-cmd-icon="book"><span data-icon="book" style="display:contents"></span><span class="nav-text">Vulnerable API docs</span><span data-icon="external" class="ext-wrap" style="display:contents"></span></a>
+        <a class="nav-item" href="http://localhost:8001/docs" target="_blank" rel="noopener" data-cmd-icon="shieldCheck"><span data-icon="shieldCheck" style="display:contents"></span><span class="nav-text">Hardened API docs</span><span data-icon="external" class="ext-wrap" style="display:contents"></span></a>
+      </div>
+    </nav>
+    <div class="sidebar-foot">
+      <div>
+        <div class="eyebrow" style="margin-bottom:7px">Services</div>
+        <div class="svc-list" id="svc-list"><div class="svc"><span class="dot"></span><span class="muted">Checking…</span></div></div>
+      </div>
+      <div class="theme-switch" role="group" aria-label="Colour theme">
+        <button type="button" data-theme="light" aria-pressed="false" title="Cream (light)"><span data-icon="sun" style="display:contents"></span>Light</button>
+        <button type="button" data-theme="dark" aria-pressed="false" title="Deep Water (dark)"><span data-icon="moon" style="display:contents"></span>Dark</button>
+        <button type="button" data-theme="system" aria-pressed="false" title="Match system"><span data-icon="monitor" style="display:contents"></span>Auto</button>
+      </div>
+    </div>
+  </aside>
+
+  <div class="main">
+    <header class="topbar">
+      <button class="btn btn-ghost btn-icon menu-btn" type="button" aria-label="Open navigation"><span data-icon="menu" style="display:contents"></span></button>
+      <div class="topbar-title">
+        <span class="crumb" id="topbar-crumb">{% block crumb %}MazAPI{% endblock %}</span>
+        <span class="title" id="topbar-title">{% block page_title %}{% endblock %}</span>
+      </div>
+      <div class="topbar-actions">{% block topbar_actions %}{% endblock %}</div>
+    </header>
+    <main class="content" id="main-content" tabindex="-1">
+      {% block content %}{% endblock %}
+    </main>
+  </div>
+</div>
+<script src="/static/mazapi.js?v=3"></script>
+{% block scripts %}{% endblock %}
+</body>
+</html>

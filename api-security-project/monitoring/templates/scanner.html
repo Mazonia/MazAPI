@@ -1,0 +1,851 @@
+{% extends "base.html" %}
+{% block title %}Scanner{% endblock %}
+{% block crumb %}Test &amp; report{% endblock %}
+{% block page_title %}API Scanner{% endblock %}
+{% block head %}
+<style>
+  .scan-layout { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 20px; align-items: start; }
+  @media (max-width: 1100px) { .scan-layout { grid-template-columns: minmax(0, 1fr); } .plan { position: static !important; } }
+  .plan { position: sticky; top: calc(var(--topbar-h) + 20px); }
+  .stepper { display: flex; align-items: center; gap: 0; margin-bottom: 18px; }
+  .step { display: flex; align-items: center; gap: 9px; border: 0; background: none; padding: 6px 4px; cursor: default; color: var(--muted); font-weight: 600; font-size: .86rem; white-space: nowrap; }
+  .step .n { width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; font-size: .78rem; font-weight: 700; border: 1.5px solid var(--border-strong); background: var(--surface); transition: all .2s; }
+  .step .n svg { width: 14px; height: 14px; }
+  .step.reachable { cursor: pointer; color: var(--text-2); }
+  .step.reachable:hover .n { border-color: var(--primary); }
+  .step.done .n { background: var(--primary); border-color: var(--primary); color: var(--primary-fg); }
+  .step.active { color: var(--text); }
+  .step.active .n { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); box-shadow: 0 0 0 4px var(--accent-soft); }
+  .step-line { flex: 1; height: 2px; background: var(--border); margin: 0 10px; min-width: 16px; border-radius: 2px; }
+  .step-line.done { background: var(--primary); }
+  @media (max-width: 680px) { .step .lbl { display: none; } }
+  .pane[hidden] { display: none; }
+  .pane-nav { display: flex; justify-content: space-between; gap: 10px; margin-top: 16px; }
+  .preset-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; }
+  .preset { text-align: left; padding: 12px 14px; border-radius: var(--r-sm); border: 1px solid var(--border); background: var(--surface); cursor: pointer; transition: all .15s; display: flex; flex-direction: column; gap: 3px; }
+  .preset:hover { border-color: var(--primary); box-shadow: var(--shadow-sm); }
+  .preset[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
+  .preset b { font-size: .86rem; display: flex; align-items: center; gap: 7px; }
+  .preset b svg { width: 15px; height: 15px; color: var(--accent); }
+  .preset span { font-size: .74rem; color: var(--muted); }
+  .capture-box { border: 1px dashed var(--border-strong); border-radius: var(--r); padding: 16px; background: var(--surface-2); }
+  .tabs-pill { display: flex; flex-wrap: wrap; gap: 6px; }
+  .test-group + .test-group { margin-top: 18px; }
+  .test-group-hd { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+  .test-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  @media (max-width: 760px) { .test-grid { grid-template-columns: minmax(0, 1fr); } }
+  .test { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; padding: 11px 12px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface); cursor: pointer; transition: border-color .15s, background .15s; }
+  .test:hover { border-color: var(--border-strong); }
+  .test:has(input:checked) { border-color: color-mix(in srgb, var(--primary) 45%, var(--border)); background: color-mix(in srgb, var(--primary-soft) 45%, var(--surface)); }
+  .test input { margin-top: 2px; width: 16px; height: 16px; accent-color: var(--primary); }
+  .test b { font-size: .84rem; display: block; }
+  .test span { font-size: .75rem; color: var(--muted); line-height: 1.4; }
+  .plan-row { display: flex; justify-content: space-between; gap: 10px; padding: 9px 0; border-bottom: 1px dashed var(--border); font-size: .84rem; }
+  .plan-row:last-child { border-bottom: 0; }
+  .plan-row .k { color: var(--muted); }
+  .plan-row .v { font-weight: 600; text-align: right; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 190px; }
+  .hist-item { display: flex; align-items: center; gap: 10px; padding: 9px 18px; border-bottom: 1px solid var(--border); cursor: pointer; }
+  .hist-item:last-child { border-bottom: 0; }
+  .hist-item:hover { background: var(--surface-2); }
+  .hist-item .t { font-family: var(--font-mono); font-size: .76rem; min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .disc-paths { margin-top: 10px; max-height: 120px; overflow: auto; display: flex; flex-wrap: wrap; gap: 5px; }
+  .disc-paths code { font-size: .72rem; }
+  .info-btn { width: 18px; height: 18px; border-radius: 50%; border: 1px solid var(--border-strong); background: var(--surface); color: var(--muted); font-size: .68rem; font-weight: 700; cursor: pointer; display: inline-grid; place-items: center; padding: 0; line-height: 1; }
+  .info-btn:hover { border-color: var(--primary); color: var(--primary); }
+  /* results */
+  .res-hero { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 26px; align-items: center; }
+  @media (max-width: 760px) { .res-hero { grid-template-columns: minmax(0, 1fr); justify-items: start; } }
+  .res-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+  @media (max-width: 760px) { .res-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .res-stats .v { font-size: 1.6rem; font-weight: 700; letter-spacing: -.02em; line-height: 1.1; }
+  .res-stats .l { font-size: .74rem; color: var(--muted); font-weight: 600; }
+  .cat { border: 1px solid var(--border); border-radius: var(--r); background: var(--surface); overflow: hidden; }
+  .cat + .cat { margin-top: 12px; }
+  .cat > summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 12px; padding: 14px 18px; flex-wrap: wrap; }
+  .cat > summary::-webkit-details-marker { display: none; }
+  .cat > summary .chev { width: 16px; height: 16px; color: var(--muted); transition: transform .2s; }
+  .cat[open] > summary .chev { transform: rotate(90deg); }
+  .cat > summary h3 { font-size: .94rem; flex: 1; min-width: 200px; }
+  .cat.vuln { border-left: 3px solid var(--danger); }
+  .cat.pass { border-left: 3px solid var(--ok); }
+  .comp { display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 0 18px 12px 46px; font-size: .74rem; color: var(--muted); }
+  .comp b { color: var(--text-2); font-weight: 650; }
+  .tst { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 10px; padding: 12px 18px; border-top: 1px solid var(--border); }
+  .tst > svg { width: 18px; height: 18px; margin-top: 1px; }
+  .tst.v > svg { color: var(--danger); }
+  .tst.p > svg { color: var(--ok); }
+  .tst.t > svg { color: var(--muted); }
+  .tst.t { opacity: .72; }
+  .tst-hd { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .tst-hd b { font-size: .87rem; }
+  .tst-req { font-family: var(--font-mono); font-size: .74rem; color: var(--muted); margin-top: 4px; word-break: break-all; }
+  .tst-act { font-size: .84rem; margin-top: 4px; color: var(--text-2); }
+  .tst-tools { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; align-items: center; }
+  .ev-pre { margin-top: 8px; }
+  .remed { margin: 0 18px 16px; padding: 14px 16px; border-radius: var(--r-sm); background: var(--surface-2); border: 1px solid var(--border); }
+  .remed ol { padding-left: 18px; font-size: .84rem; color: var(--text-2); display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+  .cve { font-family: var(--font-mono); font-size: .72rem; padding: 2px 8px; border-radius: 6px; border: 1px solid var(--border-strong); background: var(--surface); }
+  .res-toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 18px 0 12px; }
+  .progress-card .row { gap: 14px; }
+  .help-body .acc-bd p { margin: 0; }
+  .faq-step { padding: 6px 10px; border-left: 2px solid var(--border-strong); background: var(--surface-2); border-radius: 0 6px 6px 0; font-size: .82rem; }
+</style>
+{% endblock %}
+
+{% block topbar_actions %}
+<button class="btn btn-sm" type="button" id="btn-help"><span data-icon="help" style="display:contents"></span><span class="hide-sm">Help &amp; FAQ</span></button>
+{% endblock %}
+
+{% block content %}
+<!-- ═════════════ CONFIGURE ═════════════ -->
+<div id="mode-config">
+  <div class="page-head">
+    <div>
+      <h1>Scan an API</h1>
+      <p>Black-box tests for the OWASP API Top 10 (2023), CWE injection classes and privacy leaks — no source code needed. Runs on your machine; the only traffic sent is the tests themselves, to the target you choose.</p>
+    </div>
+  </div>
+
+  <div class="scan-layout">
+    <div>
+      <nav class="stepper" aria-label="Scan setup steps">
+        <button class="step active" type="button" data-step="1"><span class="n">1</span><span class="lbl">Target</span></button><div class="step-line" data-line="1"></div>
+        <button class="step" type="button" data-step="2"><span class="n">2</span><span class="lbl">Authentication</span></button><div class="step-line" data-line="2"></div>
+        <button class="step" type="button" data-step="3"><span class="n">3</span><span class="lbl">Endpoints</span></button><div class="step-line" data-line="3"></div>
+        <button class="step" type="button" data-step="4"><span class="n">4</span><span class="lbl">Tests</span></button>
+      </nav>
+
+      <!-- Step 1 -->
+      <section class="pane" data-pane="1">
+        <div class="card">
+          <div class="card-hd"><h3>Start from a preset</h3><span class="sub">fills every step for you</span></div>
+          <div class="card-bd">
+            <div class="preset-grid">
+              <button type="button" class="preset" data-preset="vulnerable"><b><span data-icon="alert" style="display:contents"></span>Vulnerable lab API</b><span>{{ lab.vuln | replace("http://", "") }} · login as alice</span></button>
+              <button type="button" class="preset" data-preset="hardened"><b><span data-icon="shieldCheck" style="display:contents"></span>Hardened lab API</b><span>{{ lab.hard | replace("http://", "") }} · login as alice</span></button>
+              <button type="button" class="preset" data-preset="gemini"><b><span data-icon="cpu" style="display:contents"></span>Google Gemini API</b><span>query-param API key</span></button>
+              <button type="button" class="preset" data-preset="graphql"><b><span data-icon="braces" style="display:contents"></span>GraphQL API</b><span>bearer token · /graphql</span></button>
+              <button type="button" class="preset" data-preset="external"><b><span data-icon="globe" style="display:contents"></span>External REST API</b><span>your own URL &amp; login</span></button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card mt-4">
+          <div class="card-hd"><h3>Target</h3></div>
+          <div class="card-bd stack-lg">
+            <div class="field">
+              <label for="f-target">Base URL <button type="button" class="info-btn" data-help="fq-14" aria-label="Help: scanning lab APIs">?</button></label>
+              <div class="input-group"><span data-icon="globe" style="display:contents"></span><input class="input mono" id="f-target" placeholder="https://api.example.com" autocomplete="url" spellcheck="false"></div>
+              <span class="hint" id="target-hint">The API root — no trailing slash or path. For the lab, use Docker names such as <code>http://vulnerable-api:8000</code>, not localhost.</span>
+            </div>
+            <div class="field">
+              <span class="label">API type</span>
+              <div class="seg" role="group" aria-label="API type" id="api-type">
+                <button type="button" data-v="rest" aria-pressed="true">REST / JSON</button>
+                <button type="button" data-v="graphql" aria-pressed="false">GraphQL</button>
+              </div>
+            </div>
+
+            <div class="capture-box">
+              <div class="row mb-2"><span data-icon="zap" style="display:contents"></span><b class="small">Auto-fill from a real browser session</b><span class="badge lc badge-outline">optional</span></div>
+              <p class="hint mb-3"><b>Import HAR</b>: DevTools → Network → right-click → <em>Save all as HAR with content</em>. <b>Capture live</b>: a headless Chromium visits the target in the background, logs in if you give credentials, and records every API call.</p>
+              <div class="row-wrap">
+                <input type="file" id="har-file" accept=".har,application/json" hidden>
+                <button type="button" class="btn btn-sm" id="btn-har"><span data-icon="upload" style="display:contents"></span>Import HAR file</button>
+                <button type="button" class="btn btn-sm btn-ocean" id="btn-capture"><span data-icon="eye" style="display:contents"></span>Capture live session</button>
+                <button type="button" class="btn btn-sm btn-danger" id="btn-stop" hidden><span data-icon="x" style="display:contents"></span>Stop</button>
+              </div>
+              <details class="acc mt-3" id="cap-auth">
+                <summary><span data-icon="key" style="display:contents"></span>Login credentials for capture <span class="muted small" style="font-weight:500">— only if the site needs a login</span></summary>
+                <div class="acc-bd">
+                  <div class="field-row">
+                    <div class="field"><label for="cap-user">Username / email</label><input class="input input-sm" id="cap-user" autocomplete="off" placeholder="alice"></div>
+                    <div class="field"><label for="cap-pass">Password</label><input class="input input-sm" id="cap-pass" type="password" autocomplete="new-password" placeholder="••••••••"></div>
+                  </div>
+                  <div class="field-row">
+                    <div class="field"><label for="cap-ep">Login endpoint</label><input class="input input-sm mono" id="cap-ep" value="/auth/login"></div>
+                    <div class="field"><label for="cap-tok">Token field in response</label><input class="input input-sm mono" id="cap-tok" value="access_token"></div>
+                  </div>
+                </div>
+              </details>
+              <div id="cap-status" class="mt-3" hidden></div>
+            </div>
+          </div>
+        </div>
+        <div class="pane-nav"><span></span><button class="btn btn-ocean" type="button" data-go="2">Continue to authentication <span data-icon="arrowRight" style="display:contents"></span></button></div>
+      </section>
+
+      <!-- Step 2 -->
+      <section class="pane" data-pane="2" hidden>
+        <div class="card">
+          <div class="card-hd"><h3>How should the scanner authenticate?</h3><button type="button" class="info-btn" data-help="fq-4" aria-label="Help: choosing an auth mode">?</button></div>
+          <div class="card-bd stack-lg">
+            <div class="tabs-pill" role="group" aria-label="Authentication mode" id="auth-mode">
+              <button class="chip" type="button" data-v="login" aria-pressed="true"><span data-icon="userCheck" style="display:contents"></span>Login flow</button>
+              <button class="chip" type="button" data-v="bearer" aria-pressed="false"><span data-icon="key" style="display:contents"></span>Bearer token</button>
+              <button class="chip" type="button" data-v="apikey" aria-pressed="false"><span data-icon="lock" style="display:contents"></span>API key header</button>
+              <button class="chip" type="button" data-v="queryparam" aria-pressed="false"><span data-icon="search" style="display:contents"></span>Query param</button>
+              <button class="chip" type="button" data-v="basicauth" aria-pressed="false"><span data-icon="userCheck" style="display:contents"></span>Basic auth</button>
+              <button class="chip" type="button" data-v="none" aria-pressed="false"><span data-icon="globe" style="display:contents"></span>None</button>
+            </div>
+            <div data-auth="login" class="stack">
+              <div class="field-row">
+                <div class="field"><label for="f-auth-ep">Login endpoint</label><input class="input mono" id="f-auth-ep" value="/auth/login"><span class="hint">POST endpoint that returns a token</span></div>
+                <div class="field"><label for="f-token-field">Token field</label><input class="input mono" id="f-token-field" value="access_token"><span class="hint">Key in the JSON response</span></div>
+              </div>
+              <div class="field">
+                <label for="f-auth-body">Credentials (JSON) <button type="button" class="info-btn" data-help="fq-1" aria-label="Help: finding credentials">?</button></label>
+                <textarea class="textarea" id="f-auth-body" rows="2" placeholder='{"username": "alice", "password": "alice123"}' spellcheck="false"></textarea>
+                <span class="hint">The exact JSON body your app sends when logging in (DevTools → Network → login request → Payload).</span>
+              </div>
+            </div>
+            <div data-auth="bearer" class="field" hidden>
+              <label for="f-direct-token">Bearer token <button type="button" class="info-btn" data-help="fq-2" aria-label="Help: getting a token">?</button></label>
+              <input class="input mono" id="f-direct-token" placeholder="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9…" spellcheck="false" autocomplete="off">
+              <span class="hint">Never saved between visits. Tokens expire — grab a fresh one if tests return 401.</span>
+            </div>
+            <div data-auth="apikey" class="field-row" hidden>
+              <div class="field"><label for="f-api-key-header">Header name</label><input class="input mono" id="f-api-key-header" placeholder="X-API-Key"></div>
+              <div class="field"><label for="f-api-key-value">Key value</label><input class="input mono" id="f-api-key-value" placeholder="sk-…" autocomplete="off"><span class="hint">Never saved between visits.</span></div>
+            </div>
+            <div data-auth="queryparam" class="field-row" hidden>
+              <div class="field"><label for="f-qp-name">Parameter name</label><input class="input mono" id="f-qp-name" value="key"></div>
+              <div class="field"><label for="f-qp-value">Parameter value</label><input class="input mono" id="f-qp-value" placeholder="AIzaSy…" autocomplete="off"><span class="hint">Appended as ?name=value to every request.</span></div>
+            </div>
+            <div data-auth="basicauth" class="field-row" hidden>
+              <div class="field"><label for="f-basic-user">Username</label><input class="input" id="f-basic-user" placeholder="admin" autocomplete="off"></div>
+              <div class="field"><label for="f-basic-pass">Password</label><input class="input" id="f-basic-pass" type="password" autocomplete="new-password"></div>
+            </div>
+            <div data-auth="none" hidden><div class="callout info"><span data-icon="info" style="display:contents"></span><div>Only unauthenticated tests will run: sensitive paths, CORS, security headers, schema exposure, rate-limit probing and JWT forgery. BOLA, mass assignment and function-level auth need credentials.</div></div></div>
+            <div class="field">
+              <label for="f-extra-headers">Extra headers (JSON) <span class="opt">optional</span></label>
+              <textarea class="textarea" id="f-extra-headers" rows="2" placeholder='{"X-Tenant-ID": "acme", "X-Api-Version": "2024-01"}' spellcheck="false"></textarea>
+              <span class="hint">Sent with every request — tenancy, versioning or any required custom header.</span>
+            </div>
+          </div>
+        </div>
+        <div class="pane-nav"><button class="btn btn-ghost" type="button" data-go="1"><span data-icon="arrowLeft" style="display:contents"></span>Back</button><button class="btn btn-ocean" type="button" data-go="3">Continue to endpoints <span data-icon="arrowRight" style="display:contents"></span></button></div>
+      </section>
+
+      <!-- Step 3 -->
+      <section class="pane" data-pane="3" hidden>
+        <div class="card">
+          <div class="card-hd"><h3>Which endpoints should be attacked?</h3><button type="button" class="info-btn" data-help="fq-5" aria-label="Help: discovery">?</button><div class="spacer"></div><button class="btn btn-sm" type="button" id="btn-discover"><span data-icon="search" style="display:contents"></span>Discover endpoints</button></div>
+          <div class="card-bd stack-lg">
+            <div id="disc-status" hidden></div>
+            <div class="field-row">
+              <div class="field"><label for="f-bola">BOLA path template <button type="button" class="info-btn" data-help="fq-7" aria-label="Help: BOLA path">?</button></label><input class="input mono" id="f-bola" value="/users/{id}"><span class="hint"><code>{id}</code> is replaced with other users' IDs</span></div>
+              <div class="field"><label for="f-update">Update path (mass assignment)</label><input class="input mono" id="f-update" value="/users/1"><span class="hint">PUT endpoint that accepts a user object</span></div>
+            </div>
+            <div class="field-row">
+              <div class="field"><label for="f-protected">Admin-only path</label><input class="input mono" id="f-protected" value="/admin/users"><span class="hint">Regular users should get 403 here</span></div>
+              <div class="field"><label for="f-rate-ep">Rate-limit probe endpoint</label><input class="input mono" id="f-rate-ep" value="/auth/login"><span class="hint">Also used for verbose-error and injection tests</span></div>
+            </div>
+          </div>
+        </div>
+        <div class="pane-nav"><button class="btn btn-ghost" type="button" data-go="2"><span data-icon="arrowLeft" style="display:contents"></span>Back</button><button class="btn btn-ocean" type="button" data-go="4">Choose tests <span data-icon="arrowRight" style="display:contents"></span></button></div>
+      </section>
+
+      <!-- Step 4 -->
+      <section class="pane" data-pane="4" hidden>
+        <div class="card">
+          <div class="card-hd"><h3>Select tests</h3><span class="sub" id="test-count"></span><div class="spacer"></div><button class="btn btn-sm btn-ghost" type="button" id="t-all">Select all</button><button class="btn btn-sm btn-ghost" type="button" id="t-none">Clear</button></div>
+          <div class="card-bd" id="test-groups"></div>
+        </div>
+        <div class="card mt-4">
+          <div class="card-hd"><span data-icon="sliders" style="display:contents"></span><h3>Report &amp; alert settings</h3><span class="badge lc badge-outline">optional</span></div>
+          <div class="card-bd field-row">
+            <div class="field"><label for="f-org">Organisation name</label><input class="input" id="f-org" placeholder="Acme Security Team"><span class="hint">Shown on downloaded HTML reports</span></div>
+            <div class="field"><label for="f-webhook">Webhook URL (Slack / Teams)</label><input class="input mono" id="f-webhook" placeholder="https://hooks.slack.com/services/…"><span class="hint">Used by the Send alert button after a scan</span></div>
+          </div>
+        </div>
+        <div class="pane-nav"><button class="btn btn-ghost" type="button" data-go="3"><span data-icon="arrowLeft" style="display:contents"></span>Back</button><button class="btn btn-primary btn-lg" type="button" data-run><span data-icon="play" style="display:contents"></span>Run scan</button></div>
+      </section>
+    </div>
+
+    <!-- Plan sidebar -->
+    <aside class="plan stack">
+      <div class="card">
+        <div class="card-hd"><span data-icon="target" style="display:contents"></span><h3>Scan plan</h3></div>
+        <div class="card-bd" style="padding-top:6px;padding-bottom:6px">
+          <div class="plan-row"><span class="k">Target</span><span class="v mono" id="p-target">—</span></div>
+          <div class="plan-row"><span class="k">API type</span><span class="v" id="p-type">REST</span></div>
+          <div class="plan-row"><span class="k">Auth</span><span class="v" id="p-auth">Login flow</span></div>
+          <div class="plan-row"><span class="k">Tests</span><span class="v" id="p-tests">—</span></div>
+        </div>
+        <div class="card-ft stack" style="gap:8px">
+          <button class="btn btn-primary btn-block" type="button" data-run><span data-icon="play" style="display:contents"></span>Run scan</button>
+          <span class="tiny muted" style="text-align:center">Ctrl + Enter from anywhere · 20–90 s</span>
+        </div>
+      </div>
+      <div class="card" id="hist-card" hidden>
+        <div class="card-hd"><span data-icon="clock" style="display:contents"></span><h3>Recent scans</h3><div class="spacer"></div><button class="btn btn-sm btn-ghost" type="button" id="hist-clear">Clear</button></div>
+        <div id="hist-list"></div>
+      </div>
+    </aside>
+  </div>
+</div>
+
+<!-- ═════════════ RUNNING ═════════════ -->
+<div id="mode-running" hidden>
+  <div class="card progress-card" style="max-width:720px;margin:40px auto">
+    <div class="card-bd stack-lg" style="padding:28px">
+      <div class="row"><span class="spinner" style="width:26px;height:26px;color:var(--accent)"></span><div><h2>Scanning <span class="mono" id="run-target" style="font-size:.8em"></span></h2><p class="muted small" id="run-sub"></p></div></div>
+      <div class="progress-indeterminate"></div>
+      <div class="row-wrap" id="run-tests"></div>
+      <div class="row"><span class="small muted" id="run-elapsed">0 s elapsed</span><div class="spacer"></div><button class="btn btn-sm" type="button" id="run-cancel"><span data-icon="x" style="display:contents"></span>Stop waiting</button></div>
+    </div>
+  </div>
+</div>
+
+<!-- ═════════════ RESULTS ═════════════ -->
+<div id="mode-results" hidden>
+  <div class="row-wrap mb-4">
+    <button class="btn" type="button" id="btn-edit"><span data-icon="arrowLeft" style="display:contents"></span>Edit configuration</button>
+    <button class="btn" type="button" id="btn-rerun"><span data-icon="refresh" style="display:contents"></span>Run again</button>
+    <div class="spacer"></div>
+    <button class="btn" type="button" data-save="brief"><span data-icon="file" style="display:contents"></span>Save brief</button>
+    <button class="btn btn-ocean" type="button" data-save="detailed"><span data-icon="file" style="display:contents"></span>Save detailed</button>
+    <button class="btn" type="button" id="btn-sarif"><span data-icon="download" style="display:contents"></span>SARIF</button>
+    <button class="btn" type="button" id="btn-html"><span data-icon="download" style="display:contents"></span>HTML</button>
+    <button class="btn" type="button" id="btn-webhook"><span data-icon="bell" style="display:contents"></span>Send alert</button>
+  </div>
+  <div id="results"></div>
+</div>
+
+<!-- Help drawer -->
+<aside class="drawer wide" id="help" aria-hidden="true" role="dialog" aria-labelledby="help-title">
+  <div class="drawer-hd"><span data-icon="help" style="display:contents"></span><h2 id="help-title">Help &amp; FAQ</h2><div class="spacer"></div><button class="btn btn-ghost btn-icon" type="button" data-close aria-label="Close help"><span data-icon="x" style="display:contents"></span></button></div>
+  <div class="drawer-bd help-body">
+    <div class="input-group"><span data-icon="search" style="display:contents"></span><input class="input" id="faq-q" placeholder="Search questions" autofocus></div>
+    <div id="faq">
+      <p class="eyebrow">Getting started</p>
+      <details class="acc" id="fq-1"><summary>How do I find the login credentials (JSON) in my browser?</summary><div class="acc-bd">
+        <p>Capture what your app sends when you log in:</p>
+        <div class="faq-step">1. Open the web app and press <b>F12</b> for Developer Tools</div>
+        <div class="faq-step">2. Open the <b>Network</b> tab and log in normally</div>
+        <div class="faq-step">3. Click the request called <b>login</b>, <b>token</b> or <b>auth</b> → <b>Payload</b> tab</div>
+        <div class="faq-step">4. Copy the JSON, e.g. <code>{"username":"alice","password":"alice123"}</code></div>
+        <div class="callout info"><span data-icon="info" style="display:contents"></span><div>Paste it into <b>Credentials (JSON)</b> and set <b>Login endpoint</b> to that request's path.</div></div>
+      </div></details>
+      <details class="acc" id="fq-2"><summary>How do I get a Bearer token from my browser?</summary><div class="acc-bd">
+        <div class="faq-step">1. DevTools → Network → log in</div>
+        <div class="faq-step">2. Click the login request → <b>Response</b> tab</div>
+        <div class="faq-step">3. Copy <b>access_token</b> / <b>token</b> / <b>jwt</b> — it starts with <code>eyJ</code></div>
+        <div class="faq-step">4. Choose <b>Bearer token</b> mode and paste it</div>
+        <div class="callout warn"><span data-icon="alert" style="display:contents"></span><div>Tokens expire. If tests start returning 401, get a fresh one.</div></div>
+      </div></details>
+      <details class="acc" id="fq-3"><summary>How do I find the auth endpoint?</summary><div class="acc-bd">
+        <p>Common paths: <code>/auth/login</code> <code>/login</code> <code>/api/token</code> <code>/users/login</code> <code>/signin</code>. In DevTools, right-click the login request → Copy → Copy URL, or use <b>Discover endpoints</b> in step 3.</p>
+      </div></details>
+      <p class="eyebrow mt-4">Auth modes</p>
+      <details class="acc" id="fq-4"><summary>Which auth mode should I choose?</summary><div class="acc-bd">
+        <p><b>Login flow</b> — you have a username and password; the scanner logs in and uses the token it receives.</p>
+        <p><b>Bearer token</b> — you already have a JWT from DevTools.</p>
+        <p><b>API key header</b> — e.g. <code>X-API-Key: abc123</code>.</p>
+        <p><b>Query param</b> — key in the URL, e.g. <code>?key=abc123</code> (Google, OpenWeather).</p>
+        <p><b>Basic auth</b> — legacy username:password header.</p>
+        <p><b>None</b> — public APIs; only unauthenticated tests run.</p>
+      </div></details>
+      <p class="eyebrow mt-4">Running scans</p>
+      <details class="acc" id="fq-5"><summary>How does endpoint discovery work?</summary><div class="acc-bd">
+        <div class="faq-step"><b>1. OpenAPI / Swagger</b> — checks /openapi.json, /swagger.json, /api-docs…</div>
+        <div class="faq-step"><b>2. JavaScript analysis</b> — scans linked .js bundles for fetch / axios / XHR calls</div>
+        <div class="faq-step"><b>3. Path probing</b> — tries /api, /api/v1, /graphql, /rest and more</div>
+        <p>Discovered paths automatically fill the BOLA, update and admin fields.</p>
+      </div></details>
+      <details class="acc" id="fq-6"><summary>Why are some tests skipped?</summary><div class="acc-bd">
+        <p>BOLA, mass assignment and function-level auth need a valid token. They're skipped when auth mode is <b>None</b>, the credentials were rejected, or the login path is wrong. The pre-scan checks at the top of the results say which.</p>
+      </div></details>
+      <details class="acc" id="fq-7"><summary>What is the BOLA path / {id} template?</summary><div class="acc-bd">
+        <p>BOLA tests whether one user can read another user's object. <code>/users/{id}</code> makes the scanner try <code>/users/2</code>, <code>/users/3</code>… with User 1's token. A secure API answers <b>403</b>; a vulnerable one returns the data.</p>
+      </div></details>
+      <p class="eyebrow mt-4">Results</p>
+      <details class="acc" id="fq-8"><summary>What does the security score mean?</summary><div class="acc-bd">
+        <p>Score = secure tests ÷ total tests × 100. Every red result is a weakness an attacker could exploit. Findings you mark as <b>false positive</b> or <b>accepted risk</b> are remembered per target in this browser.</p>
+      </div></details>
+      <details class="acc" id="fq-9"><summary>What is BOLA?</summary><div class="acc-bd"><p><b>Broken Object Level Authorization</b> — #1 in the OWASP API Top 10 (2023). Logged in as User 1, can you <code>GET /users/2</code>? You should get 403.</p></div></details>
+      <details class="acc" id="fq-10"><summary>What is mass assignment?</summary><div class="acc-bd"><p>The API accepts fields it shouldn't, e.g. <code>PUT /users/1 {"role":"admin","balance":999999}</code>. Secure APIs bind input to an allow-listed schema.</p></div></details>
+      <details class="acc" id="fq-11"><summary>What are the extended (beyond OWASP) tests?</summary><div class="acc-bd">
+        <div class="faq-step"><b>Verb tampering</b> — DELETE/TRACE on read-only endpoints; expect 405</div>
+        <div class="faq-step"><b>Path traversal</b> — ../../etc/passwd variants; expect 404</div>
+        <div class="faq-step"><b>SQL / command injection</b> — looks for database or shell errors</div>
+        <div class="faq-step"><b>Open redirect, XXE, CRLF</b> — redirect params, XML entities, header splitting</div>
+      </div></details>
+      <p class="eyebrow mt-4">Reports</p>
+      <details class="acc" id="fq-12"><summary>How do I save a scan report?</summary><div class="acc-bd"><p><b>Save brief</b> stores a pass/fail summary; <b>Save detailed</b> adds impact, proof-of-concept steps and code-level fixes. Both appear in <a href="/dashboard#reports">Reports</a>. SARIF uploads to GitHub Code Scanning.</p></div></details>
+      <details class="acc" id="fq-13"><summary>How do I scan the Google Gemini API?</summary><div class="acc-bd"><p>Pick the <b>Google Gemini API</b> preset, create a free key at aistudio.google.com/app/apikey, paste it into the query-param value and run. BOLA and mass-assignment are skipped — it's a public API.</p></div></details>
+      <details class="acc" id="fq-14"><summary>How do I scan the lab APIs?</summary><div class="acc-bd">
+        <p>Use the <b>Vulnerable</b> or <b>Hardened</b> lab presets. Scans run inside the Docker network, so use container names like <code>http://vulnerable-api:8000</code>, not localhost. Compare both scores to see the effect of each fix — or run the comparison from <a href="/dashboard#reports">Reports</a>.</p>
+      </div></details>
+    </div>
+  </div>
+</aside>
+{% endblock %}
+
+{% block scripts %}
+{% raw %}
+<script>
+(function () {
+  "use strict";
+  const $ = (s, r) => (r || document).querySelector(s);
+  const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
+  const esc = MZ.esc, ic = MZ.icon;
+
+  /* ── Reference data ─────────────────────────────────────────────── */
+  const TESTS = [
+    { group: "OWASP API Top 10 · 2023", tone: "primary", items: [
+      ["api1", "API1 · BOLA", "Logs in as User 1 and requests User 2's object", true],
+      ["api2", "API2 · Authentication", "Weak JWT secret, alg:none bypass, expired-token acceptance"],
+      ["api3", "API3 · Mass assignment", "PUT with role=admin / balance=999999 — checks allow-listing", true],
+      ["api4", "API4 · Rate limiting", "12 rapid failed logins — expects HTTP 429"],
+      ["api5", "API5 · Function-level auth", "Regular-user token on admin routes — expects 403", true],
+      ["api7", "API7 · SSRF", "url / callback params pointed at 169.254.169.254 and internal hosts"],
+      ["api8", "API8 · Misconfiguration", "CORS, security headers, schema exposure, verbose errors, sensitive paths"],
+      ["api9", "API9 · Shadow APIs", "Probes /v0, /api/internal, /api/test, /api/beta"]] },
+    { group: "Extended · CWE / MITRE", tone: "accent", items: [
+      ["ext_verb", "HTTP verb tampering", "DELETE / TRACE / PATCH on read-only endpoints · CWE-650"],
+      ["ext_traversal", "Path traversal", "../../etc/passwd and encoded variants · CWE-22"],
+      ["ext_injection", "SQL injection", "Error-based SQLi in URL parameters · CWE-89"],
+      ["ext_redirect", "Open redirect", "?redirect / url / next to an external domain · CWE-601"],
+      ["ext_xxe", "XXE injection", "XML external-entity disclosure · CWE-611"],
+      ["ext_crlf", "CRLF / header injection", "%0d%0a response splitting · CWE-93"],
+      ["ext_cmd", "Command injection", ";id and $(id) in parameters · CWE-78"]] },
+    { group: "Privacy & inventory", tone: "ok", items: [
+      ["pii", "PII & secrets exposure", "Emails, phones, cards, SSNs, passwords, AWS keys in responses · CWE-312"],
+      ["graphql_scan", "GraphQL introspection", "Introspection, depth limits and batching abuse on /graphql"]] },
+  ];
+  const ALL_TESTS = TESTS.flatMap(g => g.items.map(i => i[0]));
+  const CVE_DB = {
+    "API1:2023 - Broken Object Level Authorization": { sev: "HIGH", cves: ["CVE-2019-14234", "CVE-2020-7927", "CVE-2021-21302"], ref: "https://owasp.org/API-Security/editions/2023/en/0xa1-broken-object-level-authorization/", desc: "The API returns objects based on a client-supplied ID without checking the caller may access that specific object.", fixes: ["Verify ownership on every request: current_user.id == resource.owner_id.", "Use unpredictable UUIDs instead of sequential IDs.", "Enforce ownership in shared authorization middleware rather than per endpoint.", "Add integration tests that request User B's objects as User A and expect 403."] },
+    "API2:2023 - Broken Authentication": { sev: "CRITICAL", cves: ["CVE-2018-1000531", "CVE-2022-21449", "CVE-2021-27958"], ref: "https://owasp.org/API-Security/editions/2023/en/0xa2-broken-authentication/", desc: "Authentication is implemented incorrectly, letting attackers forge tokens or bypass it via algorithm confusion (alg:none).", fixes: ["Load JWT secrets from the environment or a secret manager — never hard-code them.", "Always set and validate an exp claim (15–30 minutes is typical).", "Pin the accepted algorithm and reject alg=none.", "Rate-limit login to ~5 attempts per minute per IP."] },
+    "API3:2023 - Broken Object Property Level Authorization": { sev: "HIGH", cves: ["CVE-2012-2676", "CVE-2022-32532", "CVE-2021-41079"], ref: "https://owasp.org/API-Security/editions/2023/en/0xa3-broken-object-property-level-authorization/", desc: "The API accepts more properties than intended, letting clients change fields they should never control.", fixes: ["Define strict input schemas listing only allowed fields.", "Never pass raw input to ORM update calls.", "Treat role, is_admin and balance as server-controlled.", "Exclude sensitive fields such as password hashes from responses."] },
+    "API4:2023 - Unrestricted Resource Consumption": { sev: "MEDIUM", cves: ["CVE-2019-11324", "CVE-2020-26258", "CVE-2021-25742"], ref: "https://owasp.org/API-Security/editions/2023/en/0xa4-unrestricted-resource-consumption/", desc: "No limits on request rate or volume, enabling brute force and credential stuffing.", fixes: ["Rate-limit auth endpoints per IP (≈5/minute).", "Rate-limit data endpoints per user to stop scraping.", "Cap request body sizes.", "Back off exponentially after repeated failures."] },
+    "API5:2023 - Broken Function Level Authorization": { sev: "HIGH", cves: ["CVE-2021-41773", "CVE-2022-22947", "CVE-2020-14882"], ref: "https://owasp.org/API-Security/editions/2023/en/0xa5-broken-function-level-authorization/", desc: "Admin functions are reachable by regular users because the API checks authentication but not role.", fixes: ["Default-deny: every route declares its required role.", "Use one shared dependency that verifies role on admin routes.", "Isolate admin functionality behind network controls.", "Audit routes regularly."] },
+    "API8:2023 - Security Misconfiguration": { sev: "MEDIUM", cves: ["CVE-2021-44228", "CVE-2020-1938", "CVE-2019-0232"], ref: "https://owasp.org/API-Security/editions/2023/en/0xa8-security-misconfiguration/", desc: "Debug endpoints, verbose errors, permissive CORS, missing headers or public docs leak information.", fixes: ["Remove debug endpoints from production.", "Allow only known CORS origins; never wildcard with credentials.", "Return generic errors.", "Disable interactive docs in production and send recommended security headers."] },
+  };
+  const PRESETS = {
+    vulnerable: { target: MZ_LAB.vuln, type: "rest", auth: "login", authEp: "/auth/login", tokenField: "access_token", creds: '{"username": "alice", "password": "alice123"}', bola: "/users/{id}", update: "/users/1", prot: "/admin/users", rate: "/auth/login" },
+    hardened: { target: MZ_LAB.hard, type: "rest", auth: "login", authEp: "/auth/login", tokenField: "access_token", creds: '{"username": "alice", "password": "alice123"}', bola: "/users/{id}", update: "/users/1", prot: "/admin/users", rate: "/auth/login" },
+    gemini: { target: "https://generativelanguage.googleapis.com", type: "rest", auth: "queryparam", qpName: "key", authEp: "/v1beta/models", tokenField: "access_token", creds: "", bola: "/v1beta/models/{id}", update: "/v1beta/models/gemini-pro", prot: "/v1beta/models", rate: "/v1beta/models", note: "Paste your Google AI Studio key into the query-param value in step 2." },
+    graphql: { target: "", type: "graphql", auth: "bearer", authEp: "/graphql", tokenField: "access_token", creds: "", bola: "/graphql", update: "/graphql", prot: "/graphql", rate: "/graphql", note: "Enter your GraphQL server URL, then paste a bearer token in step 2." },
+    external: { target: "", type: "rest", auth: "login", authEp: "/auth/login", tokenField: "access_token", creds: "", bola: "/users/{id}", update: "/users/1", prot: "/admin/users", rate: "/auth/login", note: "Enter your API's base URL to get started." },
+  };
+  const AUTH_LABEL = { login: "Login flow", bearer: "Bearer token", apikey: "API key header", queryparam: "Query param", basicauth: "Basic auth", none: "None" };
+  const SEV_ORDER = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3, INFO: 4 };
+
+  /* ── State ──────────────────────────────────────────────────────── */
+  const CFG_KEY = "mz-scan-config", HIST_KEY = "mazapi_scan_history", FP_KEY = "mazapi_scan_fp";
+  const st = { step: 1, maxStep: 1, auth: "login", type: "rest", last: null, filter: "all", q: "", abort: null, captureAbort: null };
+
+  /* ── Test checkboxes ─────────────────────────────────────────────── */
+  $("#test-groups").innerHTML = TESTS.map(g =>
+    '<div class="test-group"><div class="test-group-hd"><span class="eyebrow" style="color:var(--' + g.tone + ')">' + esc(g.group) + '</span><div class="divider" style="flex:1"></div></div><div class="test-grid">' +
+    g.items.map(t => '<label class="test"><input type="checkbox" id="t-' + t[0] + '" value="' + t[0] + '" checked><div><b>' + esc(t[1]) + (t[3] ? ' <span class="badge lc badge-outline" style="height:18px;margin-left:4px" title="Needs a valid token">auth</span>' : "") + "</b><span>" + esc(t[2]) + "</span></div></label>").join("") + "</div></div>"
+  ).join("");
+  const selectedTests = () => ALL_TESTS.filter(id => { const c = $("#t-" + id); return c && c.checked; });
+
+  /* ── Seg / chip helpers ─────────────────────────────────────────── */
+  function pick(groupSel, v) { $$(groupSel + " button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.v === v))); }
+  function setAuth(mode) { st.auth = mode; pick("#auth-mode", mode); $$("[data-auth]").forEach(p => { p.hidden = p.dataset.auth !== mode; }); updatePlan(); }
+  function setType(t) { st.type = t; pick("#api-type", t); updatePlan(); }
+  $$("#auth-mode button").forEach(b => b.addEventListener("click", () => setAuth(b.dataset.v)));
+  $$("#api-type button").forEach(b => b.addEventListener("click", () => setType(b.dataset.v)));
+
+  /* ── Wizard ─────────────────────────────────────────────────────── */
+  function validTarget(showError) {
+    const inp = $("#f-target"), v = inp.value.trim();
+    const ok = /^https?:\/\/[^\s/]+/i.test(v);
+    if (!ok && showError) {
+      inp.classList.add("invalid"); inp.focus();
+      $("#target-hint").innerHTML = '<span class="c-danger">' + (v ? "Use a full URL starting with http:// or https://" : "Enter the API's base URL to continue.") + "</span>";
+      setTimeout(() => inp.classList.remove("invalid"), 2000);
+    }
+    return ok;
+  }
+  function goto(n) {
+    if (n > 1 && st.step === 1 && !validTarget(true)) return;
+    st.step = n; st.maxStep = Math.max(st.maxStep, n);
+    $$("[data-pane]").forEach(p => { p.hidden = +p.dataset.pane !== n; });
+    $$(".step").forEach(b => {
+      const i = +b.dataset.step;
+      b.classList.toggle("active", i === n); b.classList.toggle("done", i < n); b.classList.toggle("reachable", i <= st.maxStep && i !== n);
+      b.querySelector(".n").innerHTML = i < n ? ic("check") : String(i);
+      b.setAttribute("aria-current", i === n ? "step" : "false");
+    });
+    $$(".step-line").forEach(l => l.classList.toggle("done", +l.dataset.line < n));
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+  $$("[data-go]").forEach(b => b.addEventListener("click", () => goto(+b.dataset.go)));
+  $$(".step").forEach(b => b.addEventListener("click", () => { const i = +b.dataset.step; if (i <= st.maxStep) goto(i); }));
+  $("#f-target").addEventListener("input", () => { $("#target-hint").innerHTML = 'The API root — no trailing slash or path. For the lab, use Docker names such as <code>http://vulnerable-api:8000</code>, not localhost.'; $$(".preset").forEach(p => p.setAttribute("aria-pressed", "false")); updatePlan(); });
+  $("#f-target").addEventListener("keydown", e => { if (e.key === "Enter") goto(2); });
+
+  /* ── Presets ────────────────────────────────────────────────────── */
+  function loadPreset(name) {
+    const p = PRESETS[name]; if (!p) return;
+    $("#f-target").value = p.target; $("#f-auth-ep").value = p.authEp; $("#f-token-field").value = p.tokenField; $("#f-auth-body").value = p.creds;
+    $("#f-bola").value = p.bola; $("#f-update").value = p.update; $("#f-protected").value = p.prot; $("#f-rate-ep").value = p.rate; $("#f-extra-headers").value = "";
+    if (p.qpName) $("#f-qp-name").value = p.qpName;
+    setAuth(p.auth); setType(p.type);
+    $$(".preset").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.preset === name)));
+    updatePlan();
+    if (p.note) MZ.toast(p.note, { type: "info" });
+    if (p.target) MZ.toast("Preset loaded — you can run now or review each step", { type: "ok", timeout: 2200 });
+    else $("#f-target").focus();
+  }
+  $$(".preset").forEach(b => b.addEventListener("click", () => loadPreset(b.dataset.preset)));
+
+  /* ── Plan summary + persistence ─────────────────────────────────── */
+  function updatePlan() {
+    const t = $("#f-target").value.trim();
+    $("#p-target").textContent = t || "—"; $("#p-target").title = t;
+    $("#p-type").textContent = st.type === "graphql" ? "GraphQL" : "REST / JSON";
+    $("#p-auth").textContent = AUTH_LABEL[st.auth];
+    const n = selectedTests().length;
+    $("#p-tests").textContent = n + " of " + ALL_TESTS.length;
+    $("#test-count").textContent = n + " of " + ALL_TESTS.length + " selected";
+    saveConfig();
+  }
+  const SAFE_FIELDS = ["f-target", "f-auth-ep", "f-token-field", "f-auth-body", "f-api-key-header", "f-qp-name", "f-basic-user", "f-extra-headers", "f-bola", "f-update", "f-protected", "f-rate-ep", "f-org", "f-webhook", "cap-ep", "cap-tok"];
+  const saveConfig = MZ.debounce(() => {
+    const c = { auth: st.auth, type: st.type, tests: selectedTests(), f: {} };
+    SAFE_FIELDS.forEach(id => { c.f[id] = $("#" + id).value; });
+    // Credentials JSON can hold passwords — keep it only for the lab demo user.
+    if (c.f["f-auth-body"] && !/"alice123"/.test(c.f["f-auth-body"])) c.f["f-auth-body"] = "";
+    MZ.store.set(CFG_KEY, c);
+  }, 300);
+  function restoreConfig() {
+    const c = MZ.store.get(CFG_KEY, null); if (!c) return;
+    Object.keys(c.f || {}).forEach(id => { const el = document.getElementById(id); if (el && c.f[id] != null) el.value = c.f[id]; });
+    if (Array.isArray(c.tests)) ALL_TESTS.forEach(id => { $("#t-" + id).checked = c.tests.indexOf(id) >= 0; });
+    setAuth(c.auth || "login"); setType(c.type || "rest");
+  }
+  document.addEventListener("input", e => { if (e.target.closest("#mode-config")) updatePlan(); });
+  document.addEventListener("change", e => { if (e.target.closest("#test-groups")) updatePlan(); });
+  $("#t-all").addEventListener("click", () => { ALL_TESTS.forEach(id => { $("#t-" + id).checked = true; }); updatePlan(); });
+  $("#t-none").addEventListener("click", () => { ALL_TESTS.forEach(id => { $("#t-" + id).checked = false; }); updatePlan(); });
+
+  /* ── History & triage (browser-local) ───────────────────────────── */
+  const getHist = () => MZ.store.get(HIST_KEY, []);
+  const getFP = () => MZ.store.get(FP_KEY, {});
+  function setFP(target, test, state) { const f = getFP(), k = target + "::" + test; if (state) f[k] = { state, date: new Date().toISOString() }; else delete f[k]; MZ.store.set(FP_KEY, f); }
+  function saveHist(d) {
+    const h = getHist().filter(x => x.target !== d.target);
+    const results = []; (d.categories || []).forEach(c => (c.tests || []).forEach(t => results.push({ test: t.test, category: c.category, vulnerable: t.vulnerable })));
+    h.unshift({ target: d.target, score: d.score, total: d.total_tests, vulnerable: d.total_vulnerable, date: new Date().toISOString(), results });
+    MZ.store.set(HIST_KEY, h.slice(0, 10));
+  }
+  function renderHist() {
+    const h = getHist(); $("#hist-card").hidden = !h.length;
+    $("#hist-list").innerHTML = h.map((x, i) => '<div class="hist-item" data-i="' + i + '" title="Load this target"><span class="t">' + esc(x.target) + '</span><b class="num c-' + MZ.scoreTone(x.score) + '">' + esc(x.score) + '%</b><span class="tiny muted">' + esc(new Date(x.date).toLocaleDateString([], { month: "short", day: "numeric" })) + "</span></div>").join("");
+  }
+  $("#hist-list").addEventListener("click", e => { const it = e.target.closest(".hist-item"); if (!it) return; const x = getHist()[+it.dataset.i]; $("#f-target").value = x.target; updatePlan(); MZ.toast("Target loaded: " + x.target, { timeout: 1800 }); });
+  $("#hist-clear").addEventListener("click", async () => { if (await MZ.confirm({ title: "Clear scan history?", body: "Regression tracking (NEW / FIXED tags) starts over for every target.", confirmText: "Clear" })) { MZ.store.del(HIST_KEY); renderHist(); } });
+  function tagRegressions(cats, prev) {
+    if (!prev) return;
+    const was = {}; (prev.results || []).forEach(r => { was[r.test] = r.vulnerable; });
+    cats.forEach(c => (c.tests || []).forEach(t => {
+      const w = was[t.test];
+      t.regression = w === undefined ? (t.vulnerable ? "NEW" : null) : (w && t.vulnerable) ? "RECURRING" : (!w && t.vulnerable) ? "NEW" : (w && !t.vulnerable) ? "FIXED" : null;
+    }));
+  }
+
+  /* ── Build request payload ──────────────────────────────────────── */
+  function buildPayload() {
+    if (!validTarget(true)) { goto(1); return null; }
+    const tests = selectedTests();
+    if (!tests.length) { goto(4); MZ.toast("Select at least one test", { type: "warn" }); return null; }
+    const v = id => ($("#" + id).value || "").trim();
+    const p = { target: v("f-target").replace(/\/+$/, ""), api_type: st.type, tests,
+      bola_path: v("f-bola"), update_path: v("f-update"), protected_path: v("f-protected"),
+      auth_endpoint: v("f-rate-ep") || "/auth/login", token_field: "access_token", auth_body: null, direct_token: null,
+      api_key_header: null, api_key_value: null, api_key_query_param: null, api_key_query_value: null, basic_auth_user: null, basic_auth_pass: null, extra_headers: null };
+    if (st.auth === "login") {
+      p.auth_endpoint = v("f-auth-ep") || "/auth/login"; p.token_field = v("f-token-field") || "access_token";
+      const raw = v("f-auth-body");
+      if (raw) { try { p.auth_body = JSON.parse(raw); } catch (e) { goto(2); $("#f-auth-body").classList.add("invalid"); MZ.toast("Credentials must be valid JSON, e.g. {\"username\": \"alice\", \"password\": \"…\"}", { type: "danger" }); return null; } }
+    } else if (st.auth === "bearer") p.direct_token = v("f-direct-token").replace(/^Bearer\s+/i, "") || null;
+    else if (st.auth === "apikey") { p.api_key_header = v("f-api-key-header") || null; p.api_key_value = v("f-api-key-value") || null; }
+    else if (st.auth === "queryparam") { p.api_key_query_param = v("f-qp-name") || null; p.api_key_query_value = v("f-qp-value") || null; }
+    else if (st.auth === "basicauth") { p.basic_auth_user = v("f-basic-user") || null; p.basic_auth_pass = $("#f-basic-pass").value || null; }
+    const eh = v("f-extra-headers");
+    if (eh) { try { p.extra_headers = JSON.parse(eh); } catch (e) { goto(2); $("#f-extra-headers").classList.add("invalid"); MZ.toast('Extra headers must be valid JSON, e.g. {"X-Tenant-ID": "acme"}', { type: "danger" }); return null; } }
+    return p;
+  }
+
+  /* ── Run ────────────────────────────────────────────────────────── */
+  function setMode(m) { ["config", "running", "results"].forEach(x => { $("#mode-" + x).hidden = x !== m; }); window.scrollTo({ top: 0 }); }
+  async function runScan() {
+    const p = buildPayload(); if (!p) return;
+    setMode("running");
+    $("#run-target").textContent = p.target;
+    $("#run-sub").textContent = MZ.plural(p.tests.length, "test category", "test categories") + " · auth: " + AUTH_LABEL[st.auth] + " · " + (st.type === "graphql" ? "GraphQL" : "REST");
+    $("#run-tests").innerHTML = p.tests.map(t => { const it = TESTS.flatMap(g => g.items).find(x => x[0] === t); return '<span class="badge lc badge-outline">' + esc(it ? it[1] : t) + "</span>"; }).join("");
+    const t0 = Date.now(), tick = setInterval(() => { $("#run-elapsed").textContent = Math.round((Date.now() - t0) / 1000) + " s elapsed"; }, 1000);
+    st.abort = new AbortController();
+    try {
+      const d = await MZ.api("/monitor/scan", { method: "POST", body: p, signal: st.abort.signal });
+      const prev = getHist().find(h => h.target === d.target) || null;
+      tagRegressions(d.categories || [], prev);
+      saveHist(d); renderHist();
+      st.last = d; st.filter = d.total_vulnerable ? "vuln" : "all"; st.q = "";
+      renderResults();
+      setMode("results");
+      MZ.toast("Scan complete — " + d.total_vulnerable + " of " + d.total_tests + " tests found issues", { type: d.total_vulnerable ? "warn" : "ok" });
+    } catch (e) {
+      setMode("config");
+      if (e.name !== "AbortError") MZ.toast(e.message, { type: "danger", title: "Scan failed", timeout: 9000 });
+    } finally { clearInterval(tick); st.abort = null; }
+  }
+  $$("[data-run]").forEach(b => b.addEventListener("click", runScan));
+  $("#run-cancel").addEventListener("click", () => { if (st.abort) st.abort.abort(); MZ.toast("Stopped waiting for results", { timeout: 2000 }); });
+  document.addEventListener("keydown", e => { if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && !$("#mode-config").hidden) { e.preventDefault(); runScan(); } });
+  $("#btn-edit").addEventListener("click", () => setMode("config"));
+  $("#btn-rerun").addEventListener("click", runScan);
+
+  /* ── Results ────────────────────────────────────────────────────── */
+  function evidenceText(ev) {
+    if (!ev || !ev.request) return "";
+    let s = (ev.request.method || "") + " " + (ev.request.url || "");
+    if (ev.request.body) s += "\n" + (typeof ev.request.body === "string" ? ev.request.body : JSON.stringify(ev.request.body));
+    if (ev.response) { s += "\n\n→ HTTP " + (ev.response.status != null ? ev.response.status : "?"); if (ev.response.snippet) s += "\n" + ev.response.snippet; }
+    return s;
+  }
+  function renderResults() {
+    const d = st.last; if (!d) return;
+    const fps = getFP(), target = d.target, cats = d.categories || [];
+    const ps = d.pre_scan || {};
+    let sev = { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0 }, newN = 0, fixedN = 0, triaged = 0, vulnOpen = 0;
+    cats.forEach(c => (c.tests || []).forEach(t => {
+      const fp = fps[target + "::" + t.test];
+      if (t.vulnerable && fp) triaged++;
+      if (t.vulnerable && !fp) { vulnOpen++; if (sev[t.severity] != null) sev[t.severity]++; }
+      if (t.regression === "NEW") newN++; if (t.regression === "FIXED") fixedN++;
+    }));
+    const tone = MZ.scoreTone(d.score), totalSev = Object.values(sev).reduce((a, b) => a + b, 0) || 1;
+    const sevColors = { CRITICAL: "var(--sev-critical)", HIGH: "var(--sev-high)", MEDIUM: "var(--sev-medium)", LOW: "var(--sev-low)" };
+    let h = '<div class="card"><div class="card-bd res-hero">' +
+      '<div class="ring" style="--val:' + (+d.score || 0) + ';--c:var(--' + tone + ')"><div><div class="ring-val">' + esc(d.score) + '<span style="font-size:.5em">%</span></div><div class="ring-lbl">Score</div></div></div>' +
+      '<div class="stack"><div><div class="eyebrow">Scan result</div><h2 class="mono" style="font-family:var(--font-mono);font-size:1.05rem;word-break:break-all;margin-top:2px">' + esc(target) + '</h2><div class="small muted">' + esc(d.timestamp || "") + "</div></div>" +
+      '<div class="row-wrap">' +
+        '<span class="badge ' + (ps.target_reachable ? "badge-ok" : "badge-danger") + ' lc">' + ic(ps.target_reachable ? "checkCircle" : "xCircle") + (ps.target_reachable ? "Reachable" + (ps.reachable_status ? " · HTTP " + esc(ps.reachable_status) : "") : "Unreachable") + "</span>" +
+        (ps.auth_provided ? '<span class="badge lc ' + (ps.auth_valid === true ? "badge-ok" : ps.auth_valid === false ? "badge-danger" : "badge-warn") + '" title="' + esc(ps.auth_message || "") + '">' + ic(ps.auth_valid ? "userCheck" : "alert") + "Auth " + (ps.auth_valid === true ? "valid" : ps.auth_valid === false ? "rejected" : "unknown") + "</span>" : '<span class="badge lc">No auth</span>') +
+        (newN ? '<span class="badge badge-danger lc">▲ ' + newN + " new</span>" : "") + (fixedN ? '<span class="badge badge-ok lc">▼ ' + fixedN + " fixed</span>" : "") +
+      "</div>" + (ps.auth_message ? '<p class="small text-2">' + esc(ps.auth_message) + "</p>" : "") +
+      '<div class="res-stats"><div><div class="v">' + esc(d.total_tests) + '</div><div class="l">Tests run</div></div><div><div class="v c-danger">' + vulnOpen + '</div><div class="l">Open findings</div></div><div><div class="v c-ok">' + esc(d.total_tests - d.total_vulnerable) + '</div><div class="l">Passed</div></div><div><div class="v muted">' + triaged + '</div><div class="l">Triaged</div></div></div>' +
+      (vulnOpen ? '<div><div class="sevbar">' + Object.keys(sev).filter(k => sev[k]).map(k => '<span style="width:' + (sev[k] / totalSev * 100) + "%;background:" + sevColors[k] + '" title="' + k + ": " + sev[k] + '"></span>').join("") + '</div><div class="legend mt-2">' + Object.keys(sev).filter(k => sev[k]).map(k => '<span><i style="background:' + sevColors[k] + '"></i>' + sev[k] + " " + k.toLowerCase() + "</span>").join("") + "</div></div>" : "") +
+      "</div></div></div>";
+
+    h += '<div class="res-toolbar"><div class="seg" role="group" aria-label="Filter results" id="res-filter">' +
+      [["all", "All"], ["vuln", "Vulnerable"], ["pass", "Passed"], ["triaged", "Triaged"]].map(x => '<button type="button" data-v="' + x[0] + '" aria-pressed="' + (st.filter === x[0]) + '">' + x[1] + "</button>").join("") +
+      '</div><div class="input-group" style="width:240px"><span data-icon="search" style="display:contents"></span><input class="input input-sm" id="res-q" placeholder="Search tests" value="' + esc(st.q) + '" data-slash-focus></div><div class="spacer"></div>' +
+      '<button class="btn btn-sm btn-ghost" type="button" id="res-expand">' + ic("expand") + 'Expand all</button><button class="btn btn-sm btn-ghost" type="button" id="res-collapse">' + ic("collapse") + "Collapse all</button></div>";
+
+    let shown = 0;
+    const q = st.q.toLowerCase();
+    cats.forEach(c => {
+      const cve = CVE_DB[c.category] || null;
+      const tests = (c.tests || []).filter(t => {
+        const fp = fps[target + "::" + t.test];
+        if (st.filter === "vuln" && !(t.vulnerable && !fp)) return false;
+        if (st.filter === "pass" && t.vulnerable) return false;
+        if (st.filter === "triaged" && !(t.vulnerable && fp)) return false;
+        if (q && (t.test + " " + c.category + " " + (t.actual || "")).toLowerCase().indexOf(q) < 0) return false;
+        return true;
+      }).sort((a, b) => (b.vulnerable - a.vulnerable) || ((SEV_ORDER[a.severity] || 9) - (SEV_ORDER[b.severity] || 9)));
+      if (!tests.length) return;
+      shown += tests.length;
+      const openVuln = (c.tests || []).filter(t => t.vulnerable && !fps[target + "::" + t.test]).length;
+      const comp = c.compliance;
+      h += '<details class="cat ' + (openVuln ? "vuln" : "pass") + '"' + (openVuln || st.filter !== "all" || q ? " open" : "") + "><summary>" + ic("chevronRight", "chev") + "<h3>" + esc(c.category) + "</h3>" +
+        (cve ? '<span class="badge sev-' + cve.sev + '">' + cve.sev + "</span>" : "") +
+        '<span class="badge ' + (openVuln ? "badge-danger" : "badge-ok") + ' lc">' + (openVuln ? openVuln + " of " + esc(c.total) + " vulnerable" : "All " + esc(c.total) + " passed") + "</span></summary>" +
+        (comp ? '<div class="comp"><span><b>PCI-DSS</b> ' + esc((comp.pci_dss || []).join(", ")) + "</span><span><b>GDPR</b> " + esc((comp.gdpr || []).join(", ")) + "</span><span><b>ISO 27001</b> " + esc((comp.iso27001 || []).join(", ")) + "</span></div>" : "");
+      tests.forEach(t => {
+        const fp = fps[target + "::" + t.test], cls = t.vulnerable ? (fp ? "t" : "v") : "p";
+        const ev = evidenceText(t.evidence);
+        const regC = { NEW: "badge-danger", RECURRING: "badge-warn", FIXED: "badge-ok" }[t.regression];
+        h += '<div class="tst ' + cls + '">' + ic(cls === "v" ? "xCircle" : cls === "p" ? "checkCircle" : "flag") + "<div>" +
+          '<div class="tst-hd"><b>' + esc(t.test) + "</b>" + (t.severity ? '<span class="sev sev-' + esc(t.severity) + '">' + esc(t.severity) + "</span>" : "") +
+          (t.regression ? '<span class="badge ' + regC + '">' + esc(t.regression) + "</span>" : "") +
+          (fp ? '<span class="badge lc">' + (fp.state === "fp" ? "False positive" : "Accepted risk") + "</span>" : "") + "</div>" +
+          (t.request ? '<div class="tst-req">' + esc(t.request) + "</div>" : "") +
+          (t.actual ? '<div class="tst-act">' + esc(t.actual) + "</div>" : "") +
+          '<div class="tst-tools">' +
+          (ev ? '<details class="w-full"><summary class="btn btn-sm btn-ghost" style="display:inline-flex;list-style:none">' + ic("eye") + "Evidence</summary><pre class=\"codeblock ev-pre\">" + esc(ev) + "</pre></details>" : "") +
+          (t.vulnerable ? '<button class="btn btn-sm btn-ghost" type="button" data-fp="' + esc(t.test) + '" data-state="' + (fp && fp.state === "fp" ? "" : "fp") + '">' + ic("flag") + (fp && fp.state === "fp" ? "Unmark false positive" : "False positive") + "</button>" +
+            '<button class="btn btn-sm btn-ghost" type="button" data-fp="' + esc(t.test) + '" data-state="' + (fp && fp.state === "risk" ? "" : "risk") + '">' + ic("shield") + (fp && fp.state === "risk" ? "Unmark accepted risk" : "Accept risk") + "</button>" : "") +
+          "</div></div></div>";
+      });
+      if (cve && openVuln) {
+        h += '<div class="remed"><div class="row-wrap"><b class="small">' + ic("shieldCheck") + " How to fix</b><span class=\"spacer\"></span>" + cve.cves.map(x => '<a class="cve" href="https://nvd.nist.gov/vuln/detail/' + esc(x) + '" target="_blank" rel="noopener">' + esc(x) + "</a>").join("") +
+          '<a class="small" href="' + esc(cve.ref) + '" target="_blank" rel="noopener">OWASP reference →</a></div><p class="small text-2 mt-2">' + esc(cve.desc) + "</p><ol>" + cve.fixes.map(f => "<li>" + esc(f) + "</li>").join("") + "</ol></div>";
+      }
+      h += "</details>";
+    });
+    if (!shown) h += '<div class="card"><div class="empty"><div class="empty-icon">' + ic(st.filter === "vuln" ? "shieldCheck" : "filter") + "</div><h3>" + (st.filter === "vuln" && !q ? "No open vulnerabilities" : "Nothing matches") + "</h3><p>" + (st.filter === "vuln" && !q ? "Every test passed or has been triaged." : "Try another filter or search term.") + "</p></div></div>";
+    $("#results").innerHTML = h;
+    MZ.hydrateIcons($("#results"));
+    $$("#results .codeblock").forEach(MZ.addCopyButton);
+    $$("#res-filter button").forEach(b => b.addEventListener("click", () => { st.filter = b.dataset.v; renderResults(); }));
+    const rq = $("#res-q");
+    rq.addEventListener("input", MZ.debounce(() => { st.q = rq.value.trim(); renderResults(); const n = $("#res-q"); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }, 200));
+    $("#res-expand").addEventListener("click", () => $$("#results details.cat").forEach(x => { x.open = true; }));
+    $("#res-collapse").addEventListener("click", () => $$("#results details.cat").forEach(x => { x.open = false; }));
+    $$("[data-fp]").forEach(b => b.addEventListener("click", () => { setFP(target, b.dataset.fp, b.dataset.state || null); renderResults(); }));
+  }
+
+  /* ── Exports ────────────────────────────────────────────────────── */
+  $$("[data-save]").forEach(b => b.addEventListener("click", async () => {
+    const d = st.last; if (!d) return;
+    b.disabled = true;
+    try {
+      const r = await MZ.api("/monitor/save-report", { method: "POST", body: { target: d.target, timestamp: d.timestamp, score: d.score, total_tests: d.total_tests, total_vulnerable: d.total_vulnerable, categories: d.categories, detail: b.dataset.save } });
+      MZ.toast((b.dataset.save === "detailed" ? "Detailed" : "Brief") + " report saved", { type: "ok", action: { label: "Open", run: () => window.open("/monitor/reports/" + encodeURIComponent(r.html_file), "_blank", "noopener") } });
+    } catch (e) { MZ.toast(e.message, { type: "danger", title: "Save failed" }); }
+    finally { b.disabled = false; }
+  }));
+  $("#btn-sarif").addEventListener("click", () => {
+    const d = st.last; if (!d) return;
+    const rules = [], seen = {}, results = [];
+    (d.categories || []).forEach(c => {
+      const rid = c.category.replace(/[^A-Za-z0-9-]/g, "-").slice(0, 64);
+      if (!seen[rid]) { seen[rid] = 1; rules.push({ id: rid, name: c.category.split(" - ")[0], shortDescription: { text: c.category } }); }
+      (c.tests || []).forEach(t => { if (t.vulnerable) results.push({ ruleId: rid, level: ["CRITICAL", "HIGH"].indexOf(t.severity) >= 0 ? "error" : "warning", message: { text: t.test + ": " + t.actual }, locations: [{ physicalLocation: { artifactLocation: { uri: d.target, uriBaseId: "TARGETROOT" } } }], properties: { severity: t.severity, compliance: c.compliance || {} } }); });
+    });
+    MZ.download({ version: "2.1.0", $schema: "https://json.schemastore.org/sarif-2.1.0.json", runs: [{ tool: { driver: { name: "MazAPI Scanner", version: "3.0.0", rules } }, results, properties: { target: d.target, scannedAt: new Date().toISOString() } }] }, "mazapi-" + Date.now() + ".sarif");
+    MZ.toast("SARIF downloaded — upload it to GitHub Code Scanning", { type: "ok" });
+  });
+  $("#btn-html").addEventListener("click", () => {
+    const d = st.last; if (!d) return;
+    const org = $("#f-org").value.trim() || "MazAPI Scanner", fps = getFP(), sc = d.score, col = sc >= 80 ? "#2b7660" : sc >= 50 ? "#9a6d12" : "#b0303a";
+    const SEV = { CRITICAL: "#b0303a", HIGH: "#a64b25", MEDIUM: "#9a6d12", LOW: "#2c6478" };
+    let rows = "";
+    (d.categories || []).forEach(c => (c.tests || []).forEach(t => {
+      const fp = fps[d.target + "::" + t.test], v = t.vulnerable && !fp, s = SEV[t.severity] || "#66706f";
+      rows += '<div class="t" style="border-left-color:' + (v ? s : "#c6b59d") + '"><div class="h"><b style="color:' + (v ? s : "#2b7660") + '">' + (v ? "✗ " : "✓ ") + esc(t.test) + "</b>" + (fp ? ' <span class="pill">' + (fp.state === "fp" ? "false positive" : "accepted risk") + "</span>" : "") + (t.regression ? ' <span class="pill">' + esc(t.regression) + "</span>" : "") + '<span style="margin-left:auto;color:' + s + ';font-weight:700;font-size:.75em">' + esc(t.severity || "") + '</span></div><div class="c">' + esc(c.category) + "</div><div>" + esc(t.actual || "") + "</div></div>";
+    }));
+    const html = '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>' + esc(org) + " · API security report</title><style>body{font-family:Inter,system-ui,sans-serif;background:#f1ebe1;color:#1b2a31;margin:0;padding:32px;line-height:1.5}.w{max-width:960px;margin:0 auto}h1{font-family:Georgia,serif;font-weight:600;margin:0}.m{color:#66706f;font-size:.9em}.g{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:22px 0}.k{background:#fbf8f2;border:1px solid #ddd1bf;border-radius:12px;padding:14px;text-align:center}.k b{display:block;font-size:1.8em}.t{background:#fbf8f2;border:1px solid #ddd1bf;border-left:4px solid;border-radius:8px;padding:10px 14px;margin:8px 0;font-size:.9em}.h{display:flex;gap:8px;align-items:center}.c{color:#66706f;font-size:.8em}.pill{border:1px solid #c6b59d;border-radius:99px;padding:0 8px;font-size:.72em;color:#3e4f56}footer{margin-top:28px;color:#66706f;font-size:.78em;text-align:center}@media print{body{background:#fff}}</style></head><body><div class=\"w\"><p class=\"m\">API security scan report</p><h1>" + esc(org) + '</h1><p class="m">' + esc(d.target) + " · " + esc(new Date().toLocaleString()) + '</p><div class="g">' +
+      [["Score", sc + "%", col], ["Vulnerable", d.total_vulnerable, "#b0303a"], ["Passed", d.total_tests - d.total_vulnerable, "#2b7660"], ["Tests", d.total_tests, "#1f4a5b"]].map(x => '<div class="k"><b style="color:' + x[2] + '">' + esc(x[1]) + '</b><span class="m">' + x[0] + "</span></div>").join("") +
+      "</div>" + rows + "<footer>Generated locally by MazAPI Scanner · OWASP API Security Top 10 (2023)</footer></div></body></html>";
+    MZ.download(html, "mazapi-report-" + Date.now() + ".html", "text/html");
+    MZ.toast("HTML report downloaded", { type: "ok" });
+  });
+  $("#btn-webhook").addEventListener("click", async () => {
+    const d = st.last, url = $("#f-webhook").value.trim(); if (!d) return;
+    if (!url) { MZ.toast("Add a webhook URL under Report & alert settings (step 4) first", { type: "warn", action: { label: "Open settings", run: () => { setMode("config"); goto(4); setTimeout(() => $("#f-webhook").focus(), 300); } } }); return; }
+    const b = $("#btn-webhook"); b.disabled = true;
+    try { await MZ.api("/monitor/scan/notify", { method: "POST", body: { webhook_url: url, target: d.target, score: d.score, total_tests: d.total_tests, total_vulnerable: d.total_vulnerable, categories: d.categories } }); MZ.toast("Alert sent", { type: "ok" }); }
+    catch (e) { MZ.toast(e.message, { type: "danger", title: "Webhook failed" }); }
+    finally { b.disabled = false; }
+  });
+
+  /* ── Discovery ──────────────────────────────────────────────────── */
+  function showPaths(host, paths) {
+    if (!paths || !paths.length) return "";
+    return '<div class="disc-paths">' + paths.slice(0, 40).map(p => "<code>" + esc(p) + "</code>").join("") + (paths.length > 40 ? '<span class="tiny muted">+' + (paths.length - 40) + " more</span>" : "") + "</div>";
+  }
+  $("#btn-discover").addEventListener("click", async () => {
+    if (!validTarget(true)) { goto(1); return; }
+    const b = $("#btn-discover"), box = $("#disc-status");
+    b.disabled = true; b.innerHTML = '<span class="spinner"></span>Discovering';
+    box.hidden = false; box.className = "callout info"; box.innerHTML = '<span class="spinner"></span><div>Checking OpenAPI docs, JavaScript bundles and common paths…</div>';
+    try {
+      const d = await MZ.api("/monitor/scan/discover?target=" + encodeURIComponent($("#f-target").value.trim()));
+      const paths = d.paths || [];
+      const withId = paths.find(p => /\{[^}]+\}/.test(p) && /user/i.test(p)) || paths.find(p => /\{[^}]+\}/.test(p));
+      if (withId) { $("#f-bola").value = withId.replace(/\{[^}]+\}/g, "{id}"); $("#f-update").value = withId.replace(/\{[^}]+\}/g, "1"); }
+      const admin = paths.find(p => /admin/i.test(p)); if (admin) $("#f-protected").value = admin.replace(/\{[^}]+\}/g, "1");
+      if (d.total_paths > 0) {
+        const s = d.sources || {}, via = [s.openapi && "OpenAPI docs", s.js_crawl && "JS analysis", s.path_probe && "path probing"].filter(Boolean);
+        box.className = "callout ok"; box.innerHTML = ic("checkCircle") + "<div><b>Found " + MZ.plural(d.total_paths, "endpoint") + "</b>" + (d.api_title ? " in " + esc(d.api_title) : "") + (via.length ? " via " + esc(via.join(", ")) : "") + ". Fields below were filled automatically." + showPaths(box, paths) + "</div>";
+      } else { box.className = "callout warn"; box.innerHTML = ic("alert") + "<div>No endpoints discovered. Try the API's base URL directly, or fill the paths by hand.</div>"; }
+      updatePlan();
+    } catch (e) { box.className = "callout danger"; box.innerHTML = ic("xCircle") + "<div>" + esc(e.message) + "</div>"; }
+    finally { b.disabled = false; b.innerHTML = ic("search") + "Discover endpoints"; }
+  });
+
+  /* ── HAR import & live capture ──────────────────────────────────── */
+  function capStatus(kind, html) { const b = $("#cap-status"); b.hidden = false; b.className = "callout " + kind; b.innerHTML = html; }
+  function fillFrom(d) {
+    if (d.base_url) $("#f-target").value = d.base_url;
+    if (d.auth_endpoint) { $("#f-auth-ep").value = d.auth_endpoint; $("#f-rate-ep").value = d.auth_endpoint; }
+    if (d.bola_path) { $("#f-bola").value = d.bola_path; $("#f-update").value = d.update_path || d.bola_path.replace("{id}", "1"); }
+    if (d.protected_path) $("#f-protected").value = d.protected_path;
+    if (d.token) { $("#f-direct-token").value = d.token; setAuth("bearer"); }
+    updatePlan();
+  }
+  $("#btn-har").addEventListener("click", () => $("#har-file").click());
+  $("#har-file").addEventListener("change", e => {
+    const file = e.target.files[0]; if (!file) return;
+    capStatus("info", '<span class="spinner"></span><div>Parsing <b>' + esc(file.name) + "</b>…</div>");
+    const rd = new FileReader();
+    rd.onload = async ev => {
+      let har; try { har = JSON.parse(ev.target.result); } catch (err) { capStatus("danger", ic("xCircle") + "<div>That file isn't valid HAR / JSON: " + esc(err.message) + "</div>"); return; }
+      try {
+        const d = await MZ.api("/monitor/scan/import-har", { method: "POST", body: har });
+        fillFrom(d);
+        const found = [d.token && "bearer token", d.api_keys && d.api_keys.length && "API key (" + d.api_keys[0].header + ")"].filter(Boolean);
+        capStatus("ok", ic("checkCircle") + "<div><b>Imported " + MZ.plural(d.total_paths || 0, "endpoint") + "</b> from " + MZ.plural(d.entries_parsed || 0, "request") + (found.length ? " · captured " + esc(found.join(", ")) : " · no auth token found") + showPaths(null, d.paths) + "</div>");
+        MZ.toast("HAR imported — fields filled", { type: "ok" });
+      } catch (err) { capStatus("danger", ic("xCircle") + "<div>" + esc(err.message) + "</div>"); }
+      e.target.value = "";
+    };
+    rd.readAsText(file);
+  });
+  $("#btn-capture").addEventListener("click", async () => {
+    if (!validTarget(true)) return;
+    const user = $("#cap-user").value.trim(), pass = $("#cap-pass").value, hasLogin = !!(user && pass);
+    let qs = "url=" + encodeURIComponent($("#f-target").value.trim());
+    if (hasLogin) qs += "&username=" + encodeURIComponent(user) + "&password=" + encodeURIComponent(pass) + "&auth_endpoint=" + encodeURIComponent($("#cap-ep").value.trim()) + "&token_field=" + encodeURIComponent($("#cap-tok").value.trim());
+    $("#btn-capture").disabled = true; $("#btn-stop").hidden = false;
+    capStatus("info", '<span class="spinner"></span><div><b>Headless Chromium is running in the background</b> — no window will open. ' + (hasLogin ? "Logging in as " + esc(user) + ", then recording API calls." : "Recording API calls.") + " Usually 15–30 s.</div>");
+    st.captureAbort = new AbortController();
+    try {
+      const d = await MZ.api("/monitor/scan/capture?" + qs, { signal: st.captureAbort.signal });
+      if (d.error) { capStatus("danger", ic("xCircle") + "<div><b>Capture failed.</b> " + esc(d.error) + "</div>"); return; }
+      fillFrom(d);
+      const parts = [MZ.plural(d.total_paths || 0, "endpoint") + " discovered"];
+      if (d.requests_intercepted) parts.push(d.requests_intercepted + " requests intercepted");
+      if (d.token) parts.push("bearer token captured");
+      if (d.api_keys && d.api_keys.length) parts.push("API key captured (" + d.api_keys[0].header + ")");
+      capStatus(d.token || !hasLogin ? "ok" : "warn", ic(d.token || !hasLogin ? "checkCircle" : "alert") + "<div><b>Capture complete.</b> " + esc(parts.join(" · ")) + (d.note ? '<div class="tiny muted mt-1">' + esc(d.note) + "</div>" : "") +
+        (d.login_steps && d.login_steps.length ? '<details class="mt-2"><summary class="small" style="cursor:pointer">Login attempts</summary><pre class="codeblock mt-2">' + esc(d.login_steps.join("\n")) + "</pre></details>" : "") + showPaths(null, d.paths) + "</div>");
+    } catch (e) { if (e.name !== "AbortError") capStatus("danger", ic("xCircle") + "<div>" + esc(e.message) + "</div>"); else capStatus("warn", ic("alert") + "<div>Capture stopped.</div>"); }
+    finally { $("#btn-capture").disabled = false; $("#btn-stop").hidden = true; st.captureAbort = null; }
+  });
+  $("#btn-stop").addEventListener("click", () => { if (st.captureAbort) st.captureAbort.abort(); });
+
+  /* ── Help drawer ────────────────────────────────────────────────── */
+  const help = MZ.drawer("help");
+  function openHelp(id) {
+    help.open();
+    if (id) setTimeout(() => { const d = document.getElementById(id); if (d) { $$("#faq details").forEach(x => { x.open = x === d; }); d.scrollIntoView({ block: "center", behavior: "smooth" }); } }, 280);
+  }
+  $("#btn-help").addEventListener("click", () => openHelp());
+  document.addEventListener("click", e => { const b = e.target.closest("[data-help]"); if (b) { e.preventDefault(); openHelp(b.dataset.help); } });
+  $("#faq-q").addEventListener("input", e => {
+    const v = e.target.value.trim().toLowerCase();
+    $$("#faq details").forEach(d => { const hit = !v || d.textContent.toLowerCase().indexOf(v) >= 0; d.hidden = !hit; if (v && hit) d.open = true; });
+    $$("#faq .eyebrow").forEach(p => { let n = p.nextElementSibling, any = false; while (n && n.tagName === "DETAILS") { if (!n.hidden) any = true; n = n.nextElementSibling; } p.hidden = !any; });
+  });
+
+  /* ── Commands ───────────────────────────────────────────────────── */
+  MZ.commands.add([
+    { id: "scan:run", title: "Run scan", group: "Scanner", icon: "play", hint: "Ctrl+Enter", run: () => { setMode("config"); runScan(); } },
+    { id: "scan:vuln", title: "Preset: Vulnerable lab API", group: "Scanner", icon: "alert", run: () => { setMode("config"); loadPreset("vulnerable"); } },
+    { id: "scan:hard", title: "Preset: Hardened lab API", group: "Scanner", icon: "shieldCheck", run: () => { setMode("config"); loadPreset("hardened"); } },
+    { id: "scan:help", title: "Open scanner help & FAQ", group: "Scanner", icon: "help", run: () => openHelp() },
+  ]);
+
+  /* ── Boot ───────────────────────────────────────────────────────── */
+  restoreConfig();
+  const qp = new URLSearchParams(location.search);
+  if (qp.get("target")) $("#f-target").value = qp.get("target");
+  if (qp.get("preset")) loadPreset(qp.get("preset"));
+  updatePlan(); renderHist(); goto(1);
+})();
+</script>
+{% endraw %}
+{% endblock %}

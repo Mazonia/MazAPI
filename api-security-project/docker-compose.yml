@@ -54,12 +54,19 @@ services:
       - "9000:9000"
     networks:
       - api-net
+    environment:
+      # The proxy forwards to these over the compose network (not localhost,
+      # which inside this container would point back at the monitor itself).
+      - UPSTREAM_URL=http://vulnerable-api:8000
+      - HARDENED_API_URL=http://hardened-api:8001
+      - REPORTS_DIR=/reports
     volumes:
       - ./data:/data
       - ./reports:/reports
       - ./monitoring:/app
     depends_on:
       - vulnerable-api
+      - hardened-api
     command: uvicorn main:app --host 0.0.0.0 --port 9000 --reload
 
   testing-engine:

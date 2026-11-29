@@ -1,0 +1,95 @@
+{% extends "base.html" %}
+{% block title %}Extension live feed{% endblock %}
+{% block crumb %}Integrations{% endblock %}
+{% block page_title %}Extension live feed{% endblock %}
+{% block head %}
+<style>
+  .ev { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 16px; padding: 16px 18px; }
+  .ev + .ev { border-top: 1px solid var(--border); }
+  .ev-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .ev-target { font-family: var(--font-mono); font-size: .84rem; font-weight: 600; word-break: break-all; }
+  .ev-findings { margin-top: 10px; display: flex; flex-direction: column; gap: 4px; }
+  .ev-f { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 10px; font-size: .84rem; padding: 5px 0; border-top: 1px dashed var(--border); }
+  .ev-f:first-child { border-top: 0; }
+  .ev-new { animation: ev-in .5s var(--ease); }
+  @keyframes ev-in { from { background: var(--accent-soft); } }
+</style>
+{% endblock %}
+{% block topbar_actions %}
+<span class="muted small" id="status" aria-live="polite">Connecting…</span>
+<button class="btn btn-sm" id="btn-pause" type="button"><span class="dot live" id="live-dot"></span><span id="pause-lbl">Live</span></button>
+{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Scans from your browser</h1>
+    <p>Results stream here when the MazAPI browser extension finishes a scan with dashboard linking turned on. Everything stays on this machine — this page is served from localhost.</p>
+  </div>
+  <div class="row-wrap">
+    <label class="label" for="site">Site</label>
+    <select class="select" id="site" style="width:240px"><option value="">All linked sites</option></select>
+  </div>
+</div>
+
+<div class="grid g-4 keep-2 mb-4">
+  <div class="card kpi"><div class="kpi-label"><span data-icon="radar" style="display:contents"></span>Scans received</div><div class="kpi-value num" id="k-scans">0</div></div>
+  <div class="card kpi"><div class="kpi-label"><span data-icon="globe" style="display:contents"></span>Sites</div><div class="kpi-value num" id="k-sites">0</div></div>
+  <div class="card kpi"><div class="kpi-label"><span data-icon="shieldAlert" style="display:contents"></span>Critical findings</div><div class="kpi-value num c-danger" id="k-crit">0</div></div>
+  <div class="card kpi"><div class="kpi-label"><span data-icon="alert" style="display:contents"></span>High findings</div><div class="kpi-value num c-accent" id="k-high">0</div></div>
+</div>
+
+<div class="card">
+  <div class="card-hd"><h3>Live results</h3><span class="sub">newest first · polls every 3 s</span></div>
+  <div id="list">
+    <div class="empty" id="empty">
+      <div class="empty-icon">{# icon injected #}<span data-icon="plug" style="display:contents"></span></div>
+      <h3>Waiting for the extension</h3>
+      <p>Open the MazAPI side panel in Chrome or Brave, enable <b>Link to dashboard</b>, and run a scan on any site. Results will appear here instantly.</p>
+    </div>
+  </div>
+</div>
+
+<div class="callout info mt-4"><span data-icon="lock" style="display:contents"></span><div><b>Privacy.</b> MazAPI has no server of its own and collects no telemetry. Scans run in your browser, results are kept only on this machine, and the only outbound requests are the security tests sent to the target you choose.</div></div>
+{% endblock %}
+{% block scripts %}
+<script>
+(function () {
+  const esc = MZ.esc, $ = s => document.querySelector(s);
+  const params = new URLSearchParams(location.search);
+  let site = params.get("site") || "", since = 0, paused = false, seen = {}, count = 0, crit = 0, high = 0;
+  const SEV = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"];
+  function reset() { since = 0; count = crit = high = 0; $("#list").querySelectorAll(".ev").forEach(n => n.remove()); $("#empty").hidden = false; tally(); }
+  function tally() { $("#k-scans").textContent = count; $("#k-crit").textContent = crit; $("#k-high").textContent = high; $("#k-sites").textContent = Object.keys(seen).length; }
+  $("#site").addEventListener("change", e => { site = e.target.value; const u = new URL(location.href); site ? u.searchParams.set("site", site) : u.searchParams.delete("site"); history.replaceState(null, "", u); reset(); poll(); });
+  function render(ev, fresh) {
+    $("#empty").hidden = true;
+    count++; crit += +ev.criticals || 0; high += +ev.highs || 0;
+    const score = ev.score == null ? null : +ev.score, tone = score == null ? "muted" : MZ.scoreTone(score);
+    const findings = (ev.findings || []).slice().sort((a, b) => SEV.indexOf(String(a.severity).toUpperCase()) - SEV.indexOf(String(b.severity).toUpperCase()));
+    const el = document.createElement("div");
+    el.className = "ev" + (fresh ? " ev-new" : "");
+    el.innerHTML = '<div class="ring sm" style="--val:' + (score || 0) + ';--c:var(--' + (tone === "muted" ? "muted" : tone) + ')"><div><div class="ring-val">' + (score == null ? "—" : esc(score)) + "</div></div></div>" +
+      '<div><div class="ev-head"><span class="ev-target">' + esc(ev.target) + '</span><span class="spacer"></span><span class="tiny muted num">' + esc(ev.ts) + " UTC</span></div>" +
+      '<div class="row-wrap mt-1">' + (ev.criticals ? '<span class="badge sev-CRITICAL">' + esc(ev.criticals) + " critical</span>" : "") + (ev.highs ? '<span class="badge sev-HIGH">' + esc(ev.highs) + " high</span>" : "") +
+      '<span class="badge lc">' + MZ.plural(+ev.total || findings.length, "finding") + "</span></div>" +
+      (findings.length ? '<div class="ev-findings">' + findings.slice(0, 12).map(f => '<div class="ev-f"><span class="sev sev-' + esc(String(f.severity || "INFO").toUpperCase()) + '">' + esc(f.severity || "info") + "</span><span>" + esc(f.test || f.label || f.message || "") + (f.category ? ' <span class="muted tiny">· ' + esc(f.category) + "</span>" : "") + "</span></div>").join("") +
+        (findings.length > 12 ? '<div class="tiny muted">+ ' + (findings.length - 12) + " more</div>" : "") + "</div>" : "") + "</div>";
+    $("#list").insertBefore(el, $("#list").firstChild);
+  }
+  async function poll() {
+    if (paused) return;
+    try {
+      const d = await MZ.api("/extension/live/data?site=" + encodeURIComponent(site) + "&since=" + since);
+      const sel = $("#site");
+      (d.sites || []).forEach(s => { if (!seen[s]) { seen[s] = 1; const o = document.createElement("option"); o.value = s; o.textContent = s; if (s === site) o.selected = true; sel.appendChild(o); } });
+      const fresh = since > 0;
+      (d.events || []).forEach(ev => { since = Math.max(since, ev.id); render(ev, fresh); if (fresh) MZ.toast("New scan from " + ev.target, { type: "info", timeout: 2500 }); });
+      tally();
+      $("#status").textContent = "Updated " + new Date().toLocaleTimeString();
+    } catch (e) { $("#status").textContent = "Monitor offline"; }
+  }
+  $("#btn-pause").addEventListener("click", () => { paused = !paused; $("#live-dot").className = "dot " + (paused ? "" : "live"); $("#pause-lbl").textContent = paused ? "Paused" : "Live"; if (!paused) poll(); });
+  poll(); setInterval(poll, 3000);
+})();
+</script>
+{% endblock %}
