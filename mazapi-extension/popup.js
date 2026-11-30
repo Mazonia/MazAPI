@@ -658,7 +658,7 @@ function renderChains() {
       </div>
       <div class="chain-narrative">${esc(c.narrative)}</div>
       <div class="chain-evidence"><b>Chained from:</b>
-        <ul>${(c.evidence || []).map(e => `<li>${e}</li>`).join("")}</ul>
+        <ul>${(c.evidence || []).map(e => `<li>${esc(e)}</li>`).join("")}</ul>
       </div>
     </div>`).join("");
 }

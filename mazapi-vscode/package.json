@@ -1,26 +1,45 @@
 {
   "name": "mazapi-scanner",
   "displayName": "MazAPI Scanner",
-  "description": "Scan APIs for OWASP / MITRE / CWE vulnerabilities directly from VS Code. Detects hardcoded endpoints and API keys in your code.",
+  "description": "Find API vulnerabilities, hardcoded secrets and PII leaks as you code, and run OWASP API Top 10 scans from VS Code. Local-first, no telemetry.",
   "version": "1.1.0",
   "publisher": "MazAPI",
+  "icon": "resources/icon.png",
+  "galleryBanner": {
+    "color": "#1f4a5b",
+    "theme": "dark"
+  },
+  "license": "MIT",
+  "homepage": "https://github.com/Mazonia/MazAPI/tree/main/mazapi-vscode#readme",
+  "bugs": {
+    "url": "https://github.com/Mazonia/MazAPI/issues"
+  },
   "repository": {
     "type": "git",
-    "url": "https://github.com/Mazonia/api-security"
+    "url": "https://github.com/Mazonia/MazAPI.git",
+    "directory": "mazapi-vscode"
   },
   "engines": {
     "vscode": "^1.85.0"
   },
   "categories": [
-    "Other",
-    "Linters"
+    "Linters",
+    "Testing",
+    "Other"
   ],
   "keywords": [
     "api",
+    "api security",
     "security",
     "owasp",
+    "owasp api top 10",
     "scanner",
-    "vulnerability"
+    "vulnerability",
+    "sast",
+    "dast",
+    "secrets",
+    "jwt",
+    "sarif"
   ],
   "activationEvents": [
     "onStartupFinished"
@@ -182,12 +201,15 @@
     "vscode:prepublish": "npm run compile",
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
-    "package": "npm run compile && vsce package --allow-missing-repository"
+    "package": "npm run compile && vsce package",
+    "publish:vsce": "vsce publish",
+    "publish:ovsx": "ovsx publish"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",
     "@types/vscode": "^1.85.0",
     "@vscode/vsce": "^2.29.0",
-    "typescript": "^5.3.0"
+    "typescript": "^5.3.0",
+    "ovsx": "^0.10.1"
   }
 }

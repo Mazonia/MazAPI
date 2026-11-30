@@ -1,0 +1,143 @@
+name: Release — build & publish extensions
+
+# Runs when a GitHub Release is published (or manually). Builds every client package,
+# attaches them to the release, then publishes to each store whose credentials exist
+# as repository secrets. Stores without secrets are skipped, not failed.
+# Setup guide: docs/PUBLISHING.md
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to build and publish (e.g. v3.0.0)"
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ github.event.release.tag_name || inputs.tag }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: mazapi-vscode/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install VS Code extension dependencies
+        run: npm ci
+        working-directory: mazapi-vscode
+      - name: Build browser zips + VSIX
+        run: python scripts/build_extensions.py --vsix
+      - name: Lint Firefox package
+        run: |
+          mkdir -p /tmp/ff && cd /tmp/ff && unzip -q "$GITHUB_WORKSPACE"/dist/mazapi-extension-firefox-*.zip
+          npx --yes web-ext@8 lint --source-dir /tmp/ff
+      - name: Attach packages to the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" dist/* --clobber
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages
+          path: dist/
+
+  vscode-marketplace:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: packages, path: dist }
+      - name: Publish to Visual Studio Marketplace
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        run: |
+          if [ -z "$VSCE_PAT" ]; then echo "::notice::VSCE_PAT not set — skipping VS Code Marketplace"; exit 0; fi
+          npx --yes @vscode/vsce@3 publish --packagePath dist/*.vsix -p "$VSCE_PAT" --skip-duplicate
+
+  open-vsx:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: packages, path: dist }
+      - name: Publish to Open VSX (Cursor, Windsurf, VSCodium, Antigravity…)
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: |
+          if [ -z "$OVSX_PAT" ]; then echo "::notice::OVSX_PAT not set — skipping Open VSX"; exit 0; fi
+          npx --yes ovsx@0.10 publish dist/*.vsix -p "$OVSX_PAT" --skip-duplicate
+
+  chrome-web-store:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: packages, path: dist }
+      - name: Upload & publish to Chrome Web Store
+        env:
+          EXTENSION_ID: ${{ secrets.CHROME_EXTENSION_ID }}
+          CLIENT_ID: ${{ secrets.CHROME_CLIENT_ID }}
+          CLIENT_SECRET: ${{ secrets.CHROME_CLIENT_SECRET }}
+          REFRESH_TOKEN: ${{ secrets.CHROME_REFRESH_TOKEN }}
+        run: |
+          if [ -z "$EXTENSION_ID" ] || [ -z "$REFRESH_TOKEN" ]; then echo "::notice::Chrome secrets not set — skipping Chrome Web Store"; exit 0; fi
+          npx --yes chrome-webstore-upload-cli@3 upload --source dist/mazapi-extension-chrome-*.zip --auto-publish
+
+  edge-addons:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: packages, path: dist }
+      - name: Upload & submit to Microsoft Edge Add-ons
+        env:
+          PRODUCT_ID: ${{ secrets.EDGE_PRODUCT_ID }}
+          CLIENT_ID: ${{ secrets.EDGE_CLIENT_ID }}
+          API_KEY: ${{ secrets.EDGE_API_KEY }}
+        run: |
+          if [ -z "$PRODUCT_ID" ] || [ -z "$API_KEY" ]; then echo "::notice::Edge secrets not set — skipping Edge Add-ons"; exit 0; fi
+          API="https://api.addons.microsoftedge.microsoft.com/v1/products/$PRODUCT_ID/submissions"
+          ZIP=$(ls dist/mazapi-extension-chrome-*.zip)
+          curl -sSf -X POST "$API/draft/package" -H "Authorization: ApiKey $API_KEY" -H "X-ClientID: $CLIENT_ID" \
+               -H "Content-Type: application/zip" --data-binary "@$ZIP" -D upload.h -o /dev/null
+          OP=$(grep -i '^location:' upload.h | awk '{print $2}' | tr -d '\r')
+          for i in $(seq 1 30); do
+            S=$(curl -sS "$API/draft/package/operations/$OP" -H "Authorization: ApiKey $API_KEY" -H "X-ClientID: $CLIENT_ID")
+            echo "$S" | grep -q '"status":"Succeeded"' && break
+            echo "$S" | grep -q '"status":"Failed"' && { echo "$S"; exit 1; }
+            sleep 10
+          done
+          curl -sSf -X POST "$API" -H "Authorization: ApiKey $API_KEY" -H "X-ClientID: $CLIENT_ID" \
+               -H "Content-Type: application/json" -d "{\"notes\":\"Release $TAG\"}"
+
+  firefox-addons:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: packages, path: dist }
+      - name: Sign & submit to Firefox Add-ons (AMO)
+        env:
+          AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+          AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: |
+          if [ -z "$AMO_JWT_ISSUER" ] || [ -z "$AMO_JWT_SECRET" ]; then echo "::notice::AMO secrets not set — skipping Firefox Add-ons"; exit 0; fi
+          mkdir -p ff && cd ff && unzip -q ../dist/mazapi-extension-firefox-*.zip && cd ..
+          npx --yes web-ext@8 sign --source-dir ff --channel listed \
+              --api-key "$AMO_JWT_ISSUER" --api-secret "$AMO_JWT_SECRET" --approval-timeout 0

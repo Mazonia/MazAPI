@@ -2,9 +2,14 @@
   "manifest_version": 3,
   "name": "MazAPI Scanner & BOLT Security Suite",
   "version": "3.0.0",
-  "description": "Enterprise API & AI Security Scanner. Side Panel inspection, AST App Surface, Agent Audit, MCP Security, and OWASP API Top 10 testing.",
+  "description": "Find API vulnerabilities while you browse: capture endpoints, inspect JWTs, replay BOLA/IDOR tests and run OWASP API Top 10 scans. 100% local.",
   "author": "Team One — UMaT Ghana",
-
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
   "permissions": [
     "webRequest",
     "storage",
@@ -14,35 +19,48 @@
     "contextMenus",
     "sidePanel"
   ],
-  "host_permissions": ["<all_urls>"],
-
+  "host_permissions": [
+    "<all_urls>"
+  ],
   "background": {
     "service_worker": "background.js",
     "type": "module"
   },
-
   "side_panel": {
     "default_path": "popup.html"
   },
-
   "content_scripts": [
     {
-      "matches": ["<all_urls>"],
-      "js": ["content.js"],
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "content.js"
+      ],
       "run_at": "document_idle"
     }
   ],
-
   "action": {
     "default_title": "Open MazAPI Security Side Panel",
     "default_icon": {
-      "16":  "icons/icon16.png",
-      "48":  "icons/icon48.png",
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
       "128": "icons/icon128.png"
     }
   },
-
   "web_accessible_resources": [
-    { "resources": ["popup.html", "popup.js", "popup.css", "fonts/*"], "matches": ["<all_urls>"] }
-  ]
+    {
+      "resources": [
+        "popup.html",
+        "popup.js",
+        "popup.css",
+        "fonts/*"
+      ],
+      "matches": [
+        "<all_urls>"
+      ]
+    }
+  ],
+  "homepage_url": "https://github.com/Mazonia/MazAPI"
 }

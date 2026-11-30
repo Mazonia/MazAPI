@@ -1003,6 +1003,11 @@ chrome.runtime.onInstalled.addListener(() => {
   _setActionIcon();
 });
 
+// Firefox has no Side Panel API: the same UI runs as a sidebar, toggled from the toolbar button.
+if (typeof browser !== "undefined" && browser.sidebarAction && !chrome.sidePanel) {
+  chrome.action.onClicked.addListener(() => { browser.sidebarAction.toggle(); });
+}
+
 chrome.runtime.onStartup.addListener(() => {
   if (chrome.sidePanel?.setPanelBehavior) {
     chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});

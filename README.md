@@ -118,9 +118,9 @@ docker compose up -d --build
 
 Access the local services:
 *   **MazAPI Console**: `http://localhost:9000/dashboard` (scanner at `/scan-ui`)
-*   **Vulnerable Shop App (Port 8000)**: `http://localhost:8000/ui`
+*   **ShopApp (Port 8000)**: `http://localhost:8000/ui` — a working storefront on the vulnerable API with a 9-exploit **attack lab**, a request inspector and one-click replay against the hardened API
 *   **Hardened API Target (Port 8001)**: `http://localhost:8001`
-*   **VulnBank Lab Target (Port 8002)**: `http://localhost:8002/lab/ui`
+*   **VulnBank (Port 8002)**: `http://localhost:8002/ui` — online banking (transfers, statements, integrations) where every feature maps to one OWASP API Top 10 category; lessons at `/lab/ui`
 
 ### 1a. The MazAPI Console (`http://localhost:9000`)
 
@@ -185,29 +185,32 @@ mazapi scan --target http://localhost:8000 --format sarif -o ./scan-results.sari
 
 ---
 
-### 3. Installing the Chrome / Brave Side Panel Extension
+### 3. Installing the browser extension (Chrome, Edge, Brave, Firefox)
 
-1. Open your browser and navigate to `chrome://extensions` or `brave://extensions`.
-2. Enable **Developer mode** in the top-right corner.
-3. Click **Load unpacked** in the top-left corner.
-4. Select the directory:
-   ```
-   ./mazapi-extension
-   ```
-5. Click the extension icon in your browser toolbar to open the **MazAPI BOLT Side Panel**. Explore the built-in **Guide** tab for interactive walkthroughs.
+**From a store** — search for **MazAPI** in the Chrome Web Store, Microsoft Edge Add-ons or Firefox Add-ons once the listings are live.
+
+**From the latest release** (works today):
+
+1. Download `mazapi-extension-chrome-<version>.zip` (Chrome, Edge, Brave, Opera) or `mazapi-extension-firefox-<version>.zip` from the [latest release](https://github.com/Mazonia/MazAPI/releases/latest) and unzip it.
+2. **Chrome / Edge / Brave:** open `chrome://extensions` (or `edge://extensions`, `brave://extensions`), turn on **Developer mode**, click **Load unpacked** and select the unzipped folder.
+   **Firefox:** open `about:debugging#/runtime/this-firefox` → **Load Temporary Add-on…** → pick `manifest.json` inside the unzipped folder (temporary until restart; the store version installs permanently).
+3. Click the MazAPI toolbar icon to open the side panel (a sidebar in Firefox). The **Guide** tab walks through every feature.
+
+Developers can also load `./mazapi-extension` directly as an unpacked extension.
 
 ---
 
-### 4. Installing the VS Code / Antigravity IDE Extension
+### 4. Installing the VS Code extension (VS Code, Cursor, Windsurf, VSCodium, Antigravity)
 
-1. Open your **VS Code** or **Antigravity IDE** editor.
-2. Open the Command Palette (`Ctrl+Shift+P` or `Cmd+Shift+P`).
-3. Type and select **`Extensions: Install from VSIX...`**.
-4. Choose the packaged extension package:
-   ```
-   ./mazapi-vscode/mazapi-scanner-1.0.3.vsix
-   ```
-5. Use the sidebar activity bar icon to configure target endpoints and trigger localized scans directly inside your editor.
+**From a marketplace** — search for **MazAPI Scanner** in the Extensions view (VS Code Marketplace; Open VSX for Cursor, Windsurf, VSCodium and Antigravity) once published, or run `code --install-extension MazAPI.mazapi-scanner`.
+
+**From the latest release** (works today):
+
+1. Download `mazapi-scanner-<version>.vsix` from the [latest release](https://github.com/Mazonia/MazAPI/releases/latest).
+2. In your editor open the Command Palette (`Ctrl+Shift+P` / `Cmd+Shift+P`) → **Extensions: Install from VSIX…** → choose the file. Or: `code --install-extension mazapi-scanner-<version>.vsix`.
+3. Open the **MazAPI** icon in the activity bar. File and workspace scans work immediately; live OWASP endpoint scans need the local MazAPI stack (`docker compose up -d`), configured via `mazapi.backendUrl`.
+
+Build it yourself with `python scripts/build_extensions.py --vsix` (output in `./dist`). Maintainers: see [docs/PUBLISHING.md](docs/PUBLISHING.md) for store publishing.
 
 ---
 
@@ -252,6 +255,10 @@ The AI audit engine analyzes agent frameworks (LangChain, CrewAI, AutoGen, etc.)
 No. MazAPI operates under a strict 100% zero-egress architecture. All AST parsing, DAST security scanning, machine learning classification, and side-panel request tampering execute entirely locally on your machine or private CI/CD runners.
 
 ---
+
+## Privacy
+
+MazAPI has no server and collects no telemetry. See [PRIVACY.md](PRIVACY.md).
 
 ## License & Attribution
 
