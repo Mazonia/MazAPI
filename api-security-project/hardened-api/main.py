@@ -53,6 +53,27 @@ orders_db: dict = {
 }
 
 
+# Public product catalogue identical to the vulnerable API (same IDs and prices).
+PRODUCTS: list = [
+    {"id": 1, "name": "FIDO2 Security Key", "category": "Authentication", "price": 49.99, "stock": 42,
+     "description": "Phishing-resistant hardware key for passwordless sign-in (USB-C + NFC)."},
+    {"id": 2, "name": "Hardware Crypto Wallet", "category": "Authentication", "price": 129.00, "stock": 15,
+     "description": "Air-gapped signing device with a secure element and tamper-evident case."},
+    {"id": 3, "name": "Pocket Travel Router", "category": "Networking", "price": 89.00, "stock": 23,
+     "description": "WireGuard-ready travel router for safer hotel and cafe Wi-Fi."},
+    {"id": 4, "name": "Secure Edge Gateway", "category": "Networking", "price": 999.99, "stock": 4,
+     "description": "Rack-mount gateway with IDS, TLS inspection and per-tenant isolation."},
+    {"id": 5, "name": "Inline Network Tap", "category": "Networking", "price": 99.99, "stock": 11,
+     "description": "Passive Gigabit tap for packet capture without a SPAN port."},
+    {"id": 6, "name": "Smart Door Lock", "category": "IoT", "price": 179.00, "stock": 9,
+     "description": "Wi-Fi deadbolt with an HTTP actuation API (see /api/v1/iot/actuate)."},
+    {"id": 7, "name": "Environment Sensor Kit", "category": "IoT", "price": 39.50, "stock": 60,
+     "description": "ESP32 temperature, humidity and pressure node that streams telemetry."},
+    {"id": 8, "name": "USB Data Blocker", "category": "Accessories", "price": 12.99, "stock": 120,
+     "description": "Charge-only adapter that physically disconnects USB data lines."},
+]
+
+
 class LoginRequest(BaseModel):
     username: str
     password: str
@@ -135,6 +156,51 @@ def update_user(request: Request, user_id: int, update: UserUpdate,
         data["password"] = pwd_context.hash(data["password"])
     user.update(data)
     return {"message": "Updated"}
+
+
+class OrderCreate(BaseModel):
+    product_id: int
+    quantity: int = 1
+    # Any client-supplied "price" or "item" is ignored: pricing is server-side only.
+
+
+@app.get("/products")
+@limiter.limit("120/minute")
+def list_products(request: Request, q: Optional[str] = None, category: Optional[str] = None):
+    items = PRODUCTS
+    if category:
+        items = [p for p in items if p["category"].lower() == category.lower()]
+    if q:
+        needle = q.lower()[:64]
+        items = [p for p in items if needle in (p["name"] + " " + p["description"]).lower()]
+    return items
+
+
+@app.get("/products/{product_id}")
+@limiter.limit("120/minute")
+def get_product(request: Request, product_id: int):
+    for p in PRODUCTS:
+        if p["id"] == product_id:
+            return p
+    raise HTTPException(status_code=404, detail="Not found")
+
+
+@app.post("/orders")
+@limiter.limit("20/minute")
+def create_order(request: Request, req: OrderCreate, current_user: dict = Depends(get_current_user)):
+    product = next((p for p in PRODUCTS if p["id"] == req.product_id), None)
+    if not product:
+        raise HTTPException(status_code=404, detail="Not found")
+    if not 1 <= req.quantity <= 10:
+        raise HTTPException(status_code=422, detail="Quantity must be between 1 and 10")
+    new_id = max(orders_db.keys()) + 1 if orders_db else 1
+    orders_db[new_id] = {
+        "id": new_id, "user_id": current_user["id"], "product_id": product["id"],
+        "item": product["name"], "quantity": req.quantity,
+        "price": round(product["price"] * req.quantity, 2),  # server-side price only
+        "status": "pending",
+    }
+    return orders_db[new_id]
 
 
 @app.get("/orders/{order_id}")

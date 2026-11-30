@@ -12,6 +12,7 @@ how to test it with MazAPI), which the MazAPI extension can surface as a practic
 Stack: Flask (chosen per spec; the project's other deliberately-vulnerable target,
 `vulnerable-api`, is FastAPI — VulnBank is a separate, OWASP-mapped practice target).
 """
+import copy
 import os
 import time
 import base64
@@ -19,7 +20,7 @@ import json
 import hmac
 import hashlib
 
-from flask import Flask, request, jsonify, Response, render_template_string
+from flask import Flask, request, jsonify, Response, redirect, send_file
 
 app = Flask(__name__)
 
@@ -63,10 +64,17 @@ USERS = {
               "password_hash": hashlib.sha256(b"carol123").hexdigest(), "is_admin": True,  "internal_id": "u-003"},
 }
 
+_MERCHANTS = ["Shoprite Accra", "MTN MoMo top-up", "Uber", "Electricity Co.", "Jumia", "Coffee & Co.",
+              "Rent", "Netflix", "ATM withdrawal", "Water utility", "Bolt"]
+_INCOME = ["Salary", "MoMo received", "Refund", "Interest", "Freelance invoice"]
 TRANSACTIONS = [
-    {"id": i, "account": acct, "amount": round((i * 13.5) % 900, 2), "type": "debit" if i % 2 else "credit"}
+    {"id": i, "account": acct, "amount": round((i * 13.5) % 900, 2) or 25.0, "type": "debit" if i % 2 else "credit",
+     "description": (_MERCHANTS[i % len(_MERCHANTS)] if i % 2 else _INCOME[i % len(_INCOME)]),
+     "date": time.strftime("%Y-%m-%d", time.gmtime(time.time() - (180 - i) * 86400 // 2))}
     for i, acct in enumerate(["1001", "1002", "1003"] * 60, start=1)
 ]
+
+_SEED = {"accounts": copy.deepcopy(ACCOUNTS), "transactions": copy.deepcopy(TRANSACTIONS)}
 
 
 # ── Minimal JWT (intentionally weak) ─────────────────────────────────────────────
@@ -129,6 +137,20 @@ def profile():
     return jsonify(user)
 
 
+# ── Account history (used by the banking UI) ──────────────────────────────────────
+@app.route("/accounts/<account_id>/transactions", methods=["GET"])
+def account_transactions(account_id):
+    # API1 again: paginated, but still no ownership check on account_id.
+    try:
+        limit = max(1, min(int(request.args.get("limit", 20)), 100))
+        offset = max(0, int(request.args.get("offset", 0)))
+    except ValueError:
+        limit, offset = 20, 0
+    rows = [t for t in reversed(TRANSACTIONS) if t["account"] == account_id]
+    return jsonify({"account": account_id, "total": len(rows), "limit": limit, "offset": offset,
+                    "transactions": rows[offset:offset + limit]})
+
+
 # ── API4: Unrestricted Resource Consumption ──────────────────────────────────────
 @app.route("/transactions/export", methods=["GET"])
 def export_transactions():
@@ -151,11 +173,19 @@ def transfer():
     # No idempotency key — the same transfer can be replayed indefinitely.
     body = request.get_json(silent=True) or {}
     src, dst, amount = body.get("from"), body.get("to"), float(body.get("amount", 0))
+    # Also: no authentication, no ownership check on "from", and negative amounts are accepted.
     if src in ACCOUNTS and dst in ACCOUNTS:
-        ACCOUNTS[src]["balance"] -= amount
-        ACCOUNTS[dst]["balance"] += amount
+        ACCOUNTS[src]["balance"] = round(ACCOUNTS[src]["balance"] - amount, 2)
+        ACCOUNTS[dst]["balance"] = round(ACCOUNTS[dst]["balance"] + amount, 2)
+        note = str(body.get("note") or "Transfer")[:80]
+        today = time.strftime("%Y-%m-%d", time.gmtime())
+        nid = len(TRANSACTIONS) + 1
+        TRANSACTIONS.append({"id": nid, "account": src, "amount": amount, "type": "debit",
+                             "description": f"{note} to {dst}", "date": today})
+        TRANSACTIONS.append({"id": nid + 1, "account": dst, "amount": amount, "type": "credit",
+                             "description": f"{note} from {src}", "date": today})
         return jsonify({"status": "transferred", "amount": amount, "from": src, "to": dst,
-                        "replayable": True})
+                        "balance_after": ACCOUNTS[src]["balance"], "replayable": True})
     return jsonify({"error": "invalid account"}), 400
 
 
@@ -274,193 +304,35 @@ def lab():
     })
 
 
-LAB_UI = """<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<style>
-  :root{
-    --bg:#090d16;--surf:#111827;--surf2:#1f293d;--border:rgba(255,255,255,0.09);
-    --text:#f3f4f6;--muted:#9ca3af;--emerald:#10b981;--indigo:#6366f1;
-    --rose:#f43f5e;--amber:#f59e0b;--purple:#8b5cf6;--radius:12px;
-  }
-  *{box-sizing:border-box;margin:0;padding:0}
-  body{background:var(--bg);color:var(--text);font-family:'Inter',system-ui,sans-serif;padding:32px 24px;line-height:1.5;max-width:1400px;margin:0 auto}
-  h1{color:var(--emerald);font-size:2rem;font-weight:800;margin-bottom:4px;letter-spacing:-0.02em}
-  .subtitle{color:var(--muted);font-size:0.92rem;margin-bottom:28px}
-  .creds{background:var(--surf);border:1px solid var(--border);border-radius:var(--radius);padding:16px 20px;margin-bottom:32px;font-size:0.88rem;box-shadow:0 4px 20px rgba(0,0,0,0.2)}
-  .creds b{color:var(--emerald)}
-  .creds code{background:var(--bg);border:1px solid var(--border);padding:2px 7px;border-radius:4px;color:#60a5fa;font-family:'Fira Code',monospace}
-  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(350px,1fr));gap:20px}
-  .card{background:var(--surf);border:1px solid var(--border);border-radius:var(--radius);padding:22px;display:flex;flex-direction:column;gap:12px;box-shadow:0 4px 20px rgba(0,0,0,0.25);transition:border-color 0.2s,transform 0.2s}
-  .card:hover{border-color:rgba(99,102,241,0.3);transform:translateY(-2px)}
-  .card-head{display:flex;align-items:center;gap:10px}
-  .badge{font-size:0.72rem;font-weight:800;padding:3px 10px;border-radius:20px;text-transform:uppercase;white-space:nowrap;letter-spacing:0.04em}
-  .CRITICAL{background:rgba(244,63,94,0.15);color:var(--rose);border:1px solid rgba(244,63,94,0.4)}
-  .HIGH{background:rgba(245,158,11,0.15);color:var(--amber);border:1px solid rgba(245,158,11,0.4)}
-  .MEDIUM{background:rgba(99,102,241,0.15);color:var(--indigo);border:1px solid rgba(99,102,241,0.4)}
-  .card-id{font-size:0.75rem;color:var(--muted);font-weight:600;font-family:'Fira Code',monospace}
-  .card-name{font-size:1.02rem;font-weight:700;color:#fff}
-  .card-desc{font-size:0.86rem;color:var(--muted);line-height:1.55}
-  .card-hint{font-size:0.82rem;color:var(--emerald);background:rgba(16,185,129,0.08);border-left:3px solid var(--emerald);padding:8px 12px;border-radius:0 6px 6px 0}
-  .card-mazapi{font-size:0.8rem;color:var(--purple);background:rgba(139,92,246,0.08);border-left:3px solid var(--purple);padding:8px 12px;border-radius:0 6px 6px 0}
-  .endpoint{font-family:'Fira Code',monospace;font-size:0.82rem;background:var(--bg);border:1px solid var(--border);padding:6px 12px;border-radius:6px;color:#60a5fa;display:flex;align-items:center;justify-content:space-between;gap:8px}
-  .try-btn{background:linear-gradient(135deg,#6366f1,#4f46e5);color:#fff;border:none;border-radius:20px;padding:7px 16px;font-size:0.82rem;font-weight:700;cursor:pointer;white-space:nowrap;flex-shrink:0;transition:opacity 0.15s}
-  .try-btn:hover{opacity:0.9}
-  .response-box{display:none;background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:12px;font-family:'Fira Code',monospace;font-size:0.78rem;color:var(--text);white-space:pre-wrap;max-height:240px;overflow-y:auto}
-  .response-box.visible{display:block}
-  .status-ok{color:var(--emerald);font-weight:600}
-  .status-err{color:var(--rose);font-weight:600}
-  label{font-size:0.8rem;color:var(--muted);font-weight:500}
-  input[type=text]{width:100%;background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:8px 12px;color:var(--text);font-size:0.84em;margin-top:4px;font-family:inherit;transition:border-color 0.15s}
-  input[type=text]:focus{outline:none;border-color:var(--indigo)}
-  .token-row{display:flex;gap:8px;align-items:flex-end;margin-top:4px}
-  .token-row input{flex:1}
-  .login-hint{font-size:0.75rem;color:var(--muted);margin-top:3px}
-</style>
-</head>
-<body>
-<h1>VulnBank Lab</h1>
-<p class="subtitle">Intentionally vulnerable API — OWASP API Security Top 10 (2023) practice target for MazAPI</p>
-
-<div class="creds">
-  <b>Credentials:</b>&nbsp;
-  alice / <code>alice123</code> &nbsp;|&nbsp;
-  bob / <code>bob123</code> &nbsp;|&nbsp;
-  carol / <code>carol123</code> (admin) &nbsp;|&nbsp;
-  backdoor: <code>admin123</code> works on any account
-</div>
-
-<div style="margin-bottom:18px">
-  <label>Bearer token (paste after logging in via API2, used by any challenge that needs auth)
-    <div class="token-row">
-      <input type="text" id="global-token" placeholder="eyJ...">
-    </div>
-  </label>
-  <div class="login-hint">Quick-login: use the "Try it" button on API2 to get a token, then paste it here.</div>
-</div>
-
-<div class="grid" id="grid"></div>
-
-<script>
-const BASE = "http://localhost:8002";
-const CHALLENGES = {{ challenges|tojson }};
-
-const PREFILLS = {
-  "API1": [{label:"Account ID", key:"account_id", default:"1001"}],
-  "API2": [{label:"Username", key:"username", default:"alice"},{label:"Password", key:"password", default:"admin123"}],
-  "API3": [],
-  "API4": [],
-  "API5": [{label:"User ID to delete", key:"user_id", default:"2"}],
-  "API6": [{label:"From account", key:"from", default:"1001"},{label:"To account", key:"to", default:"1002"},{label:"Amount", key:"amount", default:"50"}],
-  "API7": [{label:"URL to fetch", key:"url", default:"http://169.254.169.254/latest/meta-data/"}],
-  "API8": [],
-  "API9": [{label:"Account ID", key:"account_id", default:"1003"}],
-  "API10": [{label:"Name", key:"name", default:"Alice Test"},{label:"ID number", key:"id_number", default:"GH-1234567"}],
-};
-
-function token() { return document.getElementById("global-token").value.trim(); }
-
-async function fire(id) {
-  const box = document.getElementById("resp-"+id);
-  box.className = "response-box visible";
-  box.textContent = "Loading\\u2026";
-
-  const hdrs = {"Content-Type":"application/json"};
-  if (token()) hdrs["Authorization"] = "Bearer " + token();
-
-  const inputs = PREFILLS[id] || [];
-  const vals = {};
-  inputs.forEach(f => { vals[f.key] = document.getElementById(id+"-"+f.key).value; });
-
-  let url = BASE, method = "GET", body = null;
-
-  try {
-    if (id === "API1") { url = BASE+"/accounts/"+vals.account_id; }
-    else if (id === "API2") {
-      url = BASE+"/auth/login"; method = "POST";
-      body = JSON.stringify({username:vals.username, password:vals.password});
-    }
-    else if (id === "API3") { url = BASE+"/users/profile"; }
-    else if (id === "API4") { url = BASE+"/transactions/export"; }
-    else if (id === "API5") { url = BASE+"/admin/users/"+vals.user_id+"?admin=true"; method = "DELETE"; }
-    else if (id === "API6") {
-      url = BASE+"/transfer"; method = "POST";
-      body = JSON.stringify({from:vals.from, to:vals.to, amount:parseFloat(vals.amount)});
-    }
-    else if (id === "API7") {
-      url = BASE+"/webhook/test"; method = "POST";
-      body = JSON.stringify({url:vals.url});
-    }
-    else if (id === "API8") { url = BASE+"/health"; }
-    else if (id === "API9") { url = BASE+"/api/v1/accounts/"+vals.account_id; }
-    else if (id === "API10") {
-      url = BASE+"/verify/identity"; method = "POST";
-      body = JSON.stringify({name:vals.name, id_number:vals.id_number});
-    }
-
-    const opts = {method, headers:hdrs};
-    if (body) opts.body = body;
-    const r = await fetch(url, opts);
-    const data = await r.json().catch(() => r.text());
-    const label = r.ok ? "\\u2705 "+r.status : "\\u274c "+r.status;
-    box.innerHTML = '<span class="'+(r.ok?"status-ok":"status-err")+'">'+label+'</span>\\n'+JSON.stringify(data,null,2);
-
-    // Auto-paste token if this was a login
-    if (id === "API2" && data.token) {
-      document.getElementById("global-token").value = data.token;
-      box.innerHTML += "\\n\\n// Token saved to the field above ^";
-    }
-  } catch(e) {
-    box.innerHTML = '<span class="status-err">Error: '+e.message+'</span>';
-  }
-}
-
-CHALLENGES.forEach(c => {
-  const inputs = PREFILLS[c.id] || [];
-  const inputsHtml = inputs.map(f => `
-    <label>${f.label}
-      <input type="text" id="${c.id}-${f.key}" value="${f.default}">
-    </label>`).join("");
-
-  const card = document.createElement("div");
-  card.className = "card";
-  card.innerHTML = `
-    <div class="card-head">
-      <span class="badge ${c.severity}">${c.severity}</span>
-      <span class="card-id">${c.id}</span>
-    </div>
-    <div class="card-name">${c.name}</div>
-    <div class="card-desc">${c.description}</div>
-    <div class="endpoint">
-      <span>${c.endpoint}</span>
-      <button class="try-btn" data-id="${c.id}">Try it</button>
-    </div>
-    ${inputsHtml}
-    <div class="card-hint">Hint: ${c.hint}</div>
-    <div class="card-mazapi">MazAPI: ${c.mazapi}</div>
-    <pre class="response-box" id="resp-${c.id}"></pre>
-  `;
-  document.getElementById("grid").appendChild(card);
-  // Attach the handler in JS (not inline onclick) so quotes in the data never break it.
-  card.querySelector(".try-btn").addEventListener("click", () => fire(c.id));
-});
-</script>
-</body>
-</html>"""
 
 
+
+_UI_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bank.html")
+
+
+@app.route("/ui", methods=["GET"])
 @app.route("/lab/ui", methods=["GET"])
-def lab_ui():
-    return render_template_string(LAB_UI, challenges=LAB_CHALLENGES)
+def bank_ui():
+    # One single-page app: online banking at /ui, the OWASP practice lab at /lab/ui (#lab).
+    return send_file(_UI_FILE, mimetype="text/html")
+
+
+@app.route("/lab/reset", methods=["POST"])
+def lab_reset():
+    """Restore balances and history (transfers and lab exercises mutate them)."""
+    ACCOUNTS.clear()
+    ACCOUNTS.update(copy.deepcopy(_SEED["accounts"]))
+    TRANSACTIONS[:] = copy.deepcopy(_SEED["transactions"])
+    return jsonify({"status": "reset", "accounts": len(ACCOUNTS), "transactions": len(TRANSACTIONS)})
 
 
 @app.route("/", methods=["GET"])
 def index():
-    return jsonify({"service": "VulnBank API", "lab": "/lab", "lab_ui": "/lab/ui", "challenges": len(LAB_CHALLENGES)})
+    # Browsers get the banking app; API clients and scanners keep the JSON service card.
+    if "text/html" in request.headers.get("Accept", ""):
+        return redirect("/ui")
+    return jsonify({"service": "VulnBank API", "ui": "/ui", "lab": "/lab", "lab_ui": "/lab/ui",
+                    "challenges": len(LAB_CHALLENGES)})
 
 
 @app.route("/health", methods=["GET"])
